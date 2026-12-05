@@ -26,7 +26,7 @@ func (s *UsageLogRepoSuite) TestGetAccountRecentRequestBreakdown() {
 	windowEnd := now.Add(time.Minute)
 
 	multiplier := 2.0
-	create := func(key *service.APIKey, acc *service.Account, model, requestedModel string, cost float64, accountMultiplier *float64, createdAt time.Time) {
+	create := func(key *service.APIKey, acc *service.Account, model, requestedModel string, cost float64, accountMultiplier *float64, durationMs, firstTokenMs *int, cacheRead, cacheCreate int, createdAt time.Time) {
 		log := &service.UsageLog{
 			UserID:                owner.ID,
 			APIKeyID:              key.ID,
@@ -36,8 +36,12 @@ func (s *UsageLogRepoSuite) TestGetAccountRecentRequestBreakdown() {
 			RequestedModel:        requestedModel,
 			InputTokens:           10,
 			OutputTokens:          20,
+			CacheReadTokens:       cacheRead,
+			CacheCreationTokens:   cacheCreate,
+			DurationMs:            durationMs,
+			FirstTokenMs:          firstTokenMs,
 			TotalCost:             cost,
-			ActualCost:            cost,
+			ActualCost:            cost * 0.5,
 			AccountRateMultiplier: accountMultiplier,
 			CreatedAt:             createdAt,
 		}
@@ -45,20 +49,36 @@ func (s *UsageLogRepoSuite) TestGetAccountRecentRequestBreakdown() {
 		s.Require().NoError(err)
 	}
 
+	d1, d2, d3 := 1000, 2000, 3000
+	ft1, ft2 := 200, 400
 	// keyA：2 次，客户端请求 gpt-5-alias 映射到 gpt-5，账号倍率 2 → 账号口径费用 1.0×2 ×2 次 = 4.0
-	create(keyA, account, "gpt-5", "gpt-5-alias", 1.0, &multiplier, now.Add(-time.Minute))
-	create(keyA, account, "gpt-5", "gpt-5-alias", 1.0, &multiplier, now.Add(-2*time.Minute))
+	create(keyA, account, "gpt-5", "gpt-5-alias", 1.0, &multiplier, &d1, &ft1, 5, 3, now.Add(-time.Minute))
+	create(keyA, account, "gpt-5", "gpt-5-alias", 1.0, &multiplier, &d2, &ft2, 15, 7, now.Add(-2*time.Minute))
 	// keyB：1 次，无映射、无倍率 → 0.5
-	create(keyB, account, "claude-3", "", 0.5, nil, now.Add(-3*time.Minute))
+	create(keyB, account, "claude-3", "", 0.5, nil, &d3, nil, 0, 0, now.Add(-3*time.Minute))
 	// 窗口之外（30 分钟前）不统计
-	create(keyA, account, "gpt-5", "gpt-5-alias", 99, nil, now.Add(-30*time.Minute))
+	create(keyA, account, "gpt-5", "gpt-5-alias", 99, nil, &d1, &ft1, 100, 100, now.Add(-30*time.Minute))
 	// 其它账号同窗口不统计
-	create(keyA, otherAccount, "gpt-5", "gpt-5-alias", 99, nil, now.Add(-time.Minute))
+	create(keyA, otherAccount, "gpt-5", "gpt-5-alias", 99, nil, &d1, &ft1, 100, 100, now.Add(-time.Minute))
 
 	s.Run("整窗聚合按 Key 与模型分组", func() {
 		result, err := s.repo.GetAccountRecentRequestBreakdown(s.ctx, account.ID, windowStart, windowEnd)
 		s.Require().NoError(err)
 		s.Require().Equal(int64(3), result.TotalRequests)
+		s.Require().Equal(int64(1), result.Summary.DistinctUsers)
+		s.Require().Equal(int64(2), result.Summary.DistinctAPIKeys)
+		s.Require().Equal(int64(2), result.Summary.DistinctModels)
+		s.Require().NotNil(result.Summary.AvgDurationMs)
+		s.Require().InDelta(2000.0, *result.Summary.AvgDurationMs, 1e-6)
+		s.Require().NotNil(result.Summary.AvgFirstTokenMs)
+		s.Require().InDelta(300.0, *result.Summary.AvgFirstTokenMs, 1e-6)
+		s.Require().Equal(int64(30), result.Summary.InputTokens)
+		s.Require().Equal(int64(60), result.Summary.OutputTokens)
+		s.Require().Equal(int64(20), result.Summary.CacheReadTokens)
+		s.Require().Equal(int64(10), result.Summary.CacheCreationTokens)
+		s.Require().Equal(int64(120), result.Summary.TotalTokens)
+		s.Require().InDelta(2.5, result.Summary.TotalCost, 1e-9)
+		s.Require().InDelta(1.25, result.Summary.ActualCost, 1e-9)
 
 		s.Require().Len(result.ByAPIKey, 2)
 		s.Require().Equal(keyA.ID, result.ByAPIKey[0].APIKeyID)
@@ -92,6 +112,10 @@ func (s *UsageLogRepoSuite) TestGetAccountRecentRequestBreakdown() {
 		result, err := s.repo.GetAccountRecentRequestBreakdown(s.ctx, account.ID, now.Add(time.Hour), now.Add(2*time.Hour))
 		s.Require().NoError(err)
 		s.Require().Equal(int64(0), result.TotalRequests)
+		s.Require().Equal(int64(0), result.Summary.DistinctUsers)
+		s.Require().Nil(result.Summary.AvgDurationMs)
+		s.Require().Nil(result.Summary.AvgFirstTokenMs)
+		s.Require().Equal(int64(0), result.Summary.TotalTokens)
 		s.Require().NotNil(result.ByAPIKey)
 		s.Require().Empty(result.ByAPIKey)
 		s.Require().NotNil(result.ByModel)

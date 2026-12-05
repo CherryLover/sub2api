@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
-const { getRecentRequests, getUserRecentRequests, listErrorLogs } = vi.hoisted(() => ({
+const { getRecentRequests, getUserRecentRequests, listErrorLogs, routerPush } = vi.hoisted(() => ({
   getRecentRequests: vi.fn(),
   getUserRecentRequests: vi.fn(),
   listErrorLogs: vi.fn(),
+  routerPush: vi.fn(),
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({
+    push: routerPush,
+  }),
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -67,6 +74,20 @@ const recentRequests = {
   max_concurrency: 3,
   waiting_count: 0,
   total_requests: 12,
+  summary: {
+    distinct_users: 3,
+    distinct_api_keys: 2,
+    distinct_models: 1,
+    avg_duration_ms: 1050,
+    avg_first_token_ms: 280,
+    input_tokens: 120,
+    output_tokens: 880,
+    cache_read_tokens: 60,
+    cache_creation_tokens: 40,
+    total_tokens: 1100,
+    total_cost: 0.0012,
+    actual_cost: 0.0008,
+  },
   items: [
     {
       id: 4854,
@@ -83,6 +104,7 @@ const recentRequests = {
       input_tokens: 7,
       output_tokens: 111,
       cache_read_tokens: 0,
+      cache_creation_tokens: 0,
       total_cost: 0.000072,
       actual_cost: 0.000072,
     },
@@ -101,6 +123,7 @@ const recentRequests = {
       input_tokens: 10,
       output_tokens: 20,
       cache_read_tokens: 5,
+      cache_creation_tokens: 8,
       total_cost: 0.0001,
       actual_cost: 0.0001,
     },
@@ -144,11 +167,18 @@ describe('AccountLoadDrawer', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-07T10:00:00.000Z'))
+    routerPush.mockReset()
     getRecentRequests.mockReset().mockResolvedValue(recentRequests)
     getUserRecentRequests.mockReset().mockResolvedValue({
       ...recentRequests,
       current_concurrency: 0,
       waiting_count: 0,
+      summary: {
+        distinct_users: 3,
+        distinct_models: 1,
+        avg_duration_ms: 1050,
+        avg_first_token_ms: 280,
+      },
       by_api_key: [],
       by_model: [{ model: 'grok-3-mini', count: 12, cost: 0 }],
       items: recentRequests.items.map((item) => ({
@@ -158,6 +188,7 @@ describe('AccountLoadDrawer', () => {
         input_tokens: 0,
         output_tokens: 0,
         cache_read_tokens: 0,
+        cache_creation_tokens: 0,
         total_cost: 0,
         actual_cost: 0,
       })),
@@ -201,6 +232,22 @@ describe('AccountLoadDrawer', () => {
     expect(wrapper.get('[data-testid="load-drawer-delay-hint"]').text()).toContain('admin.accounts.capacity.load.delayHint')
     expect(wrapper.get('[data-testid="load-window-15"]').attributes('aria-pressed')).toBe('true')
 
+    // 整窗汇总
+    expect(wrapper.get('[data-testid="load-summary-title"]').text()).toContain('"minutes":15')
+    expect(wrapper.get('[data-testid="load-summary-users"]').text()).toContain('3')
+    expect(wrapper.get('[data-testid="load-summary-keys"]').text()).toContain('2')
+    expect(wrapper.get('[data-testid="load-summary-models"]').text()).toContain('1')
+    expect(wrapper.get('[data-testid="load-summary-avg-duration"]').text()).toContain('1.05s')
+    expect(wrapper.get('[data-testid="load-summary-avg-first-token"]').text()).toContain('280ms')
+    expect(wrapper.get('[data-testid="load-summary-cost"]').text()).toContain('$0.000800')
+    expect(wrapper.get('[data-testid="load-summary-tokens-total"]').text()).toContain('1,100')
+    const summaryTokens = wrapper.get('[data-testid="load-summary-tokens"]')
+    expect(summaryTokens.text()).toContain('120')
+    expect(summaryTokens.text()).toContain('880')
+    expect(summaryTokens.text()).toContain('60')
+    expect(summaryTokens.text()).toContain('40')
+    expect(summaryTokens.attributes('title')).toContain('1,100')
+
     // chips
     const keyChips = wrapper.findAll('[data-testid="load-chip-key"]')
     expect(keyChips).toHaveLength(2)
@@ -221,7 +268,9 @@ describe('AccountLoadDrawer', () => {
     expect(rows[0].text()).toContain('300ms')
     expect(rows[0].text()).toContain('$0.000072')
     expect(rows[1].text()).toContain('stream')
-    expect(rows[1].text()).toContain('(+5)')
+    expect(rows[1].get('[data-testid="token-cache-read"]').text()).toContain('5')
+    expect(rows[1].get('[data-testid="token-cache-create"]').text()).toContain('8')
+    expect(rows[1].get('[data-testid="load-request-tokens"]').attributes('title')).toContain('43')
     expect(text).toContain('admin.accounts.capacity.load.requestsLimitHint')
 
     // 同期错误
@@ -240,6 +289,13 @@ describe('AccountLoadDrawer', () => {
     expect(listErrorLogs).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="load-drawer-concurrency"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="load-drawer-waiting"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="load-summary-users"]').text()).toContain('3')
+    expect(wrapper.find('[data-testid="load-summary-models"]').text()).toContain('1')
+    expect(wrapper.find('[data-testid="load-summary-avg-duration"]').text()).toContain('1.05s')
+    expect(wrapper.find('[data-testid="load-summary-avg-first-token"]').text()).toContain('280ms')
+    expect(wrapper.find('[data-testid="load-summary-keys"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="load-summary-cost"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="load-summary-tokens"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="load-drawer-by-key"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="load-drawer-errors"]').exists()).toBe(false)
 
@@ -254,11 +310,21 @@ describe('AccountLoadDrawer', () => {
     const wrapper = mountDrawer({ show: true, account })
     await flushPromises()
 
+    // 5 分钟窗口返回独立整窗汇总
+    getRecentRequests.mockResolvedValueOnce({
+      ...recentRequests,
+      window_minutes: 5,
+      total_requests: 4,
+      summary: { ...recentRequests.summary, distinct_users: 1, total_tokens: 300 },
+    })
     await wrapper.get('[data-testid="load-window-5"]').trigger('click')
     await flushPromises()
 
     expect(getRecentRequests).toHaveBeenCalledTimes(2)
     expect(getRecentRequests).toHaveBeenLastCalledWith(2, { minutes: 5, limit: 50 })
+    expect(wrapper.get('[data-testid="load-summary-title"]').text()).toContain('"minutes":5')
+    expect(wrapper.get('[data-testid="load-summary-users"]').text()).toContain('1')
+    expect(wrapper.get('[data-testid="load-summary-tokens-total"]').text()).toContain('300')
     expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({
       account_id: 2,
       start_time: '2026-09-07T09:55:00.000Z',
@@ -272,10 +338,20 @@ describe('AccountLoadDrawer', () => {
     await flushPromises()
     expect(getRecentRequests).toHaveBeenCalledTimes(2)
 
-    // 60 分钟
+    // 60 分钟窗口同样展示整窗汇总
+    getRecentRequests.mockResolvedValueOnce({
+      ...recentRequests,
+      window_minutes: 60,
+      total_requests: 120,
+      summary: { ...recentRequests.summary, distinct_users: 9, total_tokens: 12500 },
+    })
     await wrapper.get('[data-testid="load-window-60"]').trigger('click')
     await flushPromises()
     expect(getRecentRequests).toHaveBeenLastCalledWith(2, { minutes: 60, limit: 50 })
+    expect(wrapper.get('[data-testid="load-summary-title"]').text()).toContain('"minutes":60')
+    expect(wrapper.get('[data-testid="load-summary-users"]').text()).toContain('9')
+    expect(wrapper.get('[data-testid="load-summary-tokens-total"]').text()).toContain('12.5K')
+    expect(wrapper.get('[data-testid="load-summary-tokens"]').attributes('title')).toContain('12,500')
     expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({
       start_time: '2026-09-07T09:00:00.000Z',
     }))
@@ -373,8 +449,10 @@ describe('AccountLoadDrawer', () => {
     expect(widthClass(3)).toBeUndefined() // 模型：不写宽度，剩余空间全给它
     expect(widthClass(4)).toBe('w-[74px]') // 耗时
     expect(widthClass(5)).toBe('w-[74px]') // 首字
-    expect(widthClass(6)).toBe('w-[140px]') // tokens
+    expect(widthClass(6)).toBe('w-[168px]') // tokens（含入/出/缓读/缓写标签）
     expect(widthClass(7)).toBe('w-[88px]') // 费用
+    expect(headers[6].text()).toContain('admin.accounts.capacity.load.tokens.columnHint')
+    expect(headers[6].attributes('title')).toContain('admin.accounts.capacity.load.tokens.cacheCreate')
 
     const firstRowCells = wrapper.findAll('[data-testid="load-request-row"]')[0].findAll('td')
     // 时间列整格不换行
@@ -408,13 +486,25 @@ describe('AccountLoadDrawer', () => {
     expect(keyBox.classes()).toContain('truncate')
     expect(keyBox.attributes('title')).toBe('jerry')
 
-    // tokens：输入/输出这段不换行，缓存命中放不下时才折到第二行（所以整格不再 whitespace-nowrap）
+    // tokens：明确带入/出/缓读/缓写标签，各项自身不换行，缓存项按需折到第二行
     const tokensCell = firstRowCells[6]
     expect(tokensCell.classes()).not.toContain('whitespace-nowrap')
-    expect(tokensCell.get('span').classes()).toContain('whitespace-nowrap')
-    const cacheSpan = wrapper.findAll('[data-testid="load-request-row"]')[1].findAll('td')[6].findAll('span')[1]
-    expect(cacheSpan.text()).toBe('(+5)')
-    expect(cacheSpan.classes()).toContain('whitespace-nowrap')
+    expect(tokensCell.get('[data-testid="token-input"]').classes()).toContain('whitespace-nowrap')
+    expect(tokensCell.get('[data-testid="token-output"]').classes()).toContain('whitespace-nowrap')
+    expect(tokensCell.find('[data-testid="token-cache-read"]').exists()).toBe(false)
+    expect(tokensCell.find('[data-testid="token-cache-create"]').exists()).toBe(false)
+    const secondTokensCell = wrapper.findAll('[data-testid="load-request-row"]')[1].findAll('td')[6]
+    const cacheReadSpan = secondTokensCell.get('[data-testid="token-cache-read"]')
+    const cacheCreateSpan = secondTokensCell.get('[data-testid="token-cache-create"]')
+    expect(cacheReadSpan.text()).toContain('5')
+    expect(cacheReadSpan.classes()).toContain('whitespace-nowrap')
+    expect(cacheCreateSpan.text()).toContain('8')
+    expect(cacheCreateSpan.classes()).toContain('whitespace-nowrap')
+    expect(secondTokensCell.attributes('title')).toContain('admin.accounts.capacity.load.tokens.input: 10')
+    expect(secondTokensCell.attributes('title')).toContain('admin.accounts.capacity.load.tokens.output: 20')
+    expect(secondTokensCell.attributes('title')).toContain('admin.accounts.capacity.load.tokens.cacheRead: 5')
+    expect(secondTokensCell.attributes('title')).toContain('admin.accounts.capacity.load.tokens.cacheCreate: 8')
+    expect(secondTokensCell.attributes('title')).toContain('admin.accounts.capacity.load.tokens.total: 43')
 
     // 费用列：右对齐 + 不换行 + 吸附在右缘（横向滚动时也不会被裁掉）
     const costCell = wrapper.findAll('[data-testid="load-request-cost"]')[0]
@@ -441,5 +531,90 @@ describe('AccountLoadDrawer', () => {
 
     wrapper.findComponent(SideDrawerStub).vm.$emit('close')
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('navigates to admin usage from header, chips, request row, and errors section after closing drawer', async () => {
+    const formatLocalDate = (date: Date) => {
+      const y = date.getFullYear()
+      const m = String(date.getMonth() + 1).padStart(2, '0')
+      const d = String(date.getDate()).padStart(2, '0')
+      return `${y}-${m}-${d}`
+    }
+    const now = new Date('2026-09-07T10:00:00.000Z')
+    const startDate = formatLocalDate(new Date(now.getTime() - 15 * 60 * 1000))
+    const endDate = formatLocalDate(now)
+    const itemDate = formatLocalDate(new Date('2026-09-07T09:59:30Z'))
+
+    const wrapper = mountDrawer({ show: true, account })
+    await flushPromises()
+
+    // 1) 顶部「在使用记录中查看」
+    await wrapper.get('[data-testid="load-drawer-view-usage"]').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(routerPush).toHaveBeenLastCalledWith({
+      path: '/admin/usage',
+      query: { account_id: '2', start_date: startDate, end_date: endDate },
+    })
+
+    // 2) 按密钥 chip
+    await wrapper.findAll('[data-testid="load-chip-key"]')[0].trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(2)
+    expect(routerPush).toHaveBeenLastCalledWith({
+      path: '/admin/usage',
+      query: { account_id: '2', api_key_id: '3', start_date: startDate, end_date: endDate },
+    })
+
+    // 3) 按模型 chip
+    await wrapper.findAll('[data-testid="load-chip-model"]')[0].trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(3)
+    expect(routerPush).toHaveBeenLastCalledWith({
+      path: '/admin/usage',
+      query: { account_id: '2', model: 'grok-3-mini', start_date: startDate, end_date: endDate },
+    })
+
+    // 4) 请求明细行精准定位
+    await wrapper.findAll('[data-testid="load-request-row"]')[0].trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(4)
+    expect(routerPush).toHaveBeenLastCalledWith({
+      path: '/admin/usage',
+      query: {
+        account_id: '2',
+        usage_log_id: '4854',
+        request_id: 'req-1',
+        start_date: itemDate,
+        end_date: itemDate,
+      },
+    })
+
+    // 正在选中文本时点击请求明细行不触发跳转
+    const getSelectionSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => 'req-1',
+    } as Selection)
+    await wrapper.findAll('[data-testid="load-request-row"]')[0].trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(4)
+    expect(routerPush).toHaveBeenCalledTimes(4)
+    getSelectionSpy.mockRestore()
+
+    // 5) 同期错误「查看全部错误」
+    await wrapper.get('[data-testid="load-drawer-view-errors"]').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(5)
+    expect(routerPush).toHaveBeenLastCalledWith({
+      path: '/admin/usage',
+      query: { tab: 'errors', account_id: '2', start_date: startDate, end_date: endDate },
+    })
+  })
+
+  it('does not render or trigger admin usage navigation in userReadonly mode', async () => {
+    const wrapper = mountDrawer({ show: true, account, userReadonly: true })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="load-drawer-view-usage"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="load-drawer-view-errors"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="load-chip-model"]').element.tagName).toBe('SPAN')
+
+    await wrapper.find('[data-testid="load-chip-model"]').trigger('click')
+    await wrapper.findAll('[data-testid="load-request-row"]')[0].trigger('click')
+    expect(routerPush).not.toHaveBeenCalled()
+    expect(wrapper.emitted('close')).toBeUndefined()
   })
 })

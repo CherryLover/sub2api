@@ -18,15 +18,30 @@
     </div>
     <div class="overflow-auto">
       <DataTable
-        :columns="columns"
+        :columns="tableColumns"
         :data="data"
         :loading="loading"
         :server-side-sort="serverSideSort"
         :default-sort-key="defaultSortKey"
         :default-sort-order="defaultSortOrder"
-        :expanded-row-keys="expandedRoutingIds"
+        :expanded-row-keys="expandedRowIds"
+        :highlight-row-key="highlightRowId"
         @sort="(key, order) => $emit('sort', key, order)"
       >
+        <template #cell-__expand="{ row }">
+          <button
+            type="button"
+            data-test="usage-detail-toggle"
+            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+            :aria-expanded="isRowExpanded(row.id)"
+            :aria-label="isRowExpanded(row.id) ? t('usage.detail.collapse') : t('usage.detail.expand')"
+            :title="isRowExpanded(row.id) ? t('usage.detail.collapse') : t('usage.detail.expand')"
+            @click.stop="toggleRowExpanded(row.id)"
+          >
+            <span aria-hidden="true" class="text-[11px] leading-none">{{ isRowExpanded(row.id) ? '▾' : '▸' }}</span>
+          </button>
+        </template>
+
         <template #cell-user="{ row }">
           <div class="text-sm">
             <button
@@ -73,17 +88,43 @@
                    :class="i === 0 ? 'font-medium text-gray-900 dark:text-white' : 'text-gray-500 dark:text-gray-400'"
                    :style="i > 0 ? `padding-left: ${i * 0.75}rem` : ''">
                 <span v-if="i > 0" class="mr-0.5">↳</span>{{ step }}
+                <span
+                  v-if="i === 0 && isCompactRequest(row)"
+                  data-testid="compact-badge"
+                  :title="compactBadgeTitle(row)"
+                  class="ml-1 inline-flex items-center rounded px-1.5 py-px text-[10px] font-medium leading-tight bg-fuchsia-100 text-fuchsia-700 ring-1 ring-inset ring-fuchsia-200 dark:bg-fuchsia-500/20 dark:text-fuchsia-300 dark:ring-fuchsia-500/30"
+                >
+                  {{ t('usage.compactBadge') }}
+                </span>
               </div>
             </div>
             <div v-else-if="row.upstream_model && row.upstream_model !== row.model" class="space-y-0.5">
-              <div class="break-all font-medium text-gray-900 dark:text-white">
-                {{ row.model }}
+              <div class="flex flex-wrap items-center gap-1 break-all font-medium text-gray-900 dark:text-white">
+                <span>{{ row.model }}</span>
+                <span
+                  v-if="isCompactRequest(row)"
+                  data-testid="compact-badge"
+                  :title="compactBadgeTitle(row)"
+                  class="inline-flex items-center rounded px-1.5 py-px text-[10px] font-medium leading-tight bg-fuchsia-100 text-fuchsia-700 ring-1 ring-inset ring-fuchsia-200 dark:bg-fuchsia-500/20 dark:text-fuchsia-300 dark:ring-fuchsia-500/30"
+                >
+                  {{ t('usage.compactBadge') }}
+                </span>
               </div>
               <div class="break-all text-gray-500 dark:text-gray-400">
                 <span class="mr-0.5">↳</span>{{ row.upstream_model }}
               </div>
             </div>
-            <span v-else class="font-medium text-gray-900 dark:text-white">{{ row.model }}</span>
+            <div v-else class="flex flex-wrap items-center gap-1">
+              <span class="font-medium text-gray-900 dark:text-white">{{ row.model }}</span>
+              <span
+                v-if="isCompactRequest(row)"
+                data-testid="compact-badge"
+                :title="compactBadgeTitle(row)"
+                class="inline-flex items-center rounded px-1.5 py-px text-[10px] font-medium leading-tight bg-fuchsia-100 text-fuchsia-700 ring-1 ring-inset ring-fuchsia-200 dark:bg-fuchsia-500/20 dark:text-fuchsia-300 dark:ring-fuchsia-500/30"
+              >
+                {{ t('usage.compactBadge') }}
+              </span>
+            </div>
             <div
               v-if="row.upstream_model_mismatch === true && row.upstream_response_model"
               class="break-all pl-3 text-[11px]"
@@ -136,17 +177,21 @@
             data-test="routing-chip"
             class="inline-flex items-center gap-1.5 rounded-full border border-transparent px-2.5 py-0.5 text-xs font-semibold transition-colors hover:border-current"
             :class="routingChip(t, row.routing_info)!.className"
-            :aria-expanded="isRoutingExpanded(row.id)"
-            @click.stop="toggleRouting(row.id)"
+            :aria-expanded="isRowExpanded(row.id)"
+            @click.stop="toggleRowExpanded(row.id)"
           >
             {{ routingChip(t, row.routing_info)!.label }}
-            <span aria-hidden="true" class="opacity-70">{{ isRoutingExpanded(row.id) ? '▴' : '▾' }}</span>
+            <span aria-hidden="true" class="opacity-70">{{ isRowExpanded(row.id) ? '▴' : '▾' }}</span>
           </button>
           <span v-else class="text-xs text-gray-400 dark:text-gray-500" data-test="routing-chip-empty">{{ t('admin.routing.noRecord') }}</span>
         </template>
 
         <template #expanded-row="{ row }">
-          <RoutingInfoPanel :info="row.routing_info" :row="row" />
+          <UsageDetailPanel
+            :row="row"
+            :show-account-billing="showAccountBilling"
+            :show-upstream-endpoint="showUpstreamEndpoint"
+          />
         </template>
 
         <template #cell-stream="{ row }">
@@ -176,21 +221,25 @@
               <div class="flex items-center gap-2">
                 <div class="inline-flex items-center gap-1">
                   <Icon name="arrowDown" size="sm" class="h-3.5 w-3.5 text-emerald-500" />
-                  <span class="font-medium text-gray-900 dark:text-white">{{ row.input_tokens?.toLocaleString() || 0 }}</span>
+                  <span data-testid="token-label-in" class="text-[11px] font-normal text-gray-500 dark:text-gray-400">{{ t('usage.tokenShort.in') }}</span>
+                  <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ row.input_tokens?.toLocaleString() || 0 }}</span>
                 </div>
                 <div class="inline-flex items-center gap-1">
                   <Icon name="arrowUp" size="sm" class="h-3.5 w-3.5 text-violet-500" />
-                  <span class="font-medium text-gray-900 dark:text-white">{{ row.output_tokens?.toLocaleString() || 0 }}</span>
+                  <span data-testid="token-label-out" class="text-[11px] font-normal text-gray-500 dark:text-gray-400">{{ t('usage.tokenShort.out') }}</span>
+                  <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ row.output_tokens?.toLocaleString() || 0 }}</span>
                 </div>
               </div>
               <div v-if="row.cache_read_tokens > 0 || row.cache_creation_tokens > 0" class="flex items-center gap-2">
                 <div v-if="row.cache_read_tokens > 0" class="inline-flex items-center gap-1">
                   <svg class="h-3.5 w-3.5 text-sky-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" /></svg>
-                  <span class="font-medium text-sky-600 dark:text-sky-400">{{ formatCacheTokens(row.cache_read_tokens) }}</span>
+                  <span data-testid="token-label-cache-read" class="text-[11px] font-normal text-sky-600/80 dark:text-sky-400/80">{{ t('usage.tokenShort.cacheRead') }}</span>
+                  <span class="font-medium tabular-nums text-sky-600 dark:text-sky-400">{{ formatCacheTokens(row.cache_read_tokens) }}</span>
                 </div>
                 <div v-if="row.cache_creation_tokens > 0" class="inline-flex items-center gap-1">
                   <svg class="h-3.5 w-3.5 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                  <span class="font-medium text-amber-600 dark:text-amber-400">{{ formatCacheTokens(row.cache_creation_tokens) }}</span>
+                  <span data-testid="token-label-cache-write" class="text-[11px] font-normal text-amber-600/80 dark:text-amber-400/80">{{ t('usage.tokenShort.cacheWrite') }}</span>
+                  <span class="font-medium tabular-nums text-amber-600 dark:text-amber-400">{{ formatCacheTokens(row.cache_creation_tokens) }}</span>
                   <span v-if="row.cache_creation_1h_tokens > 0" class="inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-orange-100 text-orange-600 ring-1 ring-inset ring-orange-200 dark:bg-orange-500/20 dark:text-orange-400 dark:ring-orange-500/30">1h</span>
                   <span v-if="row.cache_ttl_overridden" :title="t('usage.cacheTtlOverriddenHint')" class="inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-100 text-rose-600 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/20 dark:text-rose-400 dark:ring-rose-500/30 cursor-help">R</span>
                 </div>
@@ -304,6 +353,78 @@
 
         <template #empty><EmptyState :message="t('usage.noRecords')" /></template>
       </DataTable>
+    </div>
+
+    <!-- 表尾汇总栏：当前筛选总计 + 本页小计 -->
+    <div
+      v-if="showSummaryBar"
+      data-test="usage-summary-bar"
+      class="flex flex-col gap-2 border-t border-gray-200 bg-gray-50/80 px-4 py-2.5 text-xs dark:border-dark-700 dark:bg-dark-800/60"
+    >
+      <div
+        v-if="summary"
+        data-test="usage-summary-filtered"
+        class="flex flex-wrap items-center gap-x-4 gap-y-1 text-gray-700 dark:text-gray-200"
+      >
+        <span class="font-semibold text-gray-900 dark:text-white">{{ t('usage.summary.filteredTotal') }}</span>
+        <span>
+          <span class="text-gray-500 dark:text-gray-400">{{ t('usage.summary.requests') }}:</span>
+          <span class="ml-1 font-medium tabular-nums">{{ (summary.total_requests || 0).toLocaleString() }}</span>
+        </span>
+        <span>
+          <span class="text-gray-500 dark:text-gray-400">{{ t('usage.summary.tokens') }}:</span>
+          <span class="ml-1 font-medium tabular-nums">{{ (summary.total_tokens || 0).toLocaleString() }}</span>
+        </span>
+        <span>
+          <span class="text-gray-500 dark:text-gray-400">{{ t('usage.summary.actualCost') }}:</span>
+          <span class="ml-1 font-semibold tabular-nums text-green-600 dark:text-green-400">${{ formatSummaryCost(summary.total_actual_cost) }}</span>
+        </span>
+        <span v-if="showAccountBilling && summaryAccountCost != null">
+          <span class="text-gray-500 dark:text-gray-400">{{ t('usage.summary.accountCost') }}:</span>
+          <span class="ml-1 font-semibold tabular-nums text-orange-600 dark:text-orange-400">${{ formatSummaryCost(summaryAccountCost) }}</span>
+        </span>
+      </div>
+
+      <div
+        v-if="pageSummary.count > 0"
+        data-test="usage-summary-page"
+        class="flex flex-wrap items-center gap-x-4 gap-y-1 text-gray-600 dark:text-gray-300"
+      >
+        <span class="font-semibold text-gray-800 dark:text-gray-100">
+          {{ t('usage.summary.pageSubtotal') }}
+          <span class="ml-1 font-normal text-gray-500 dark:text-gray-400">({{ t('usage.summary.records', { count: pageSummary.count }) }})</span>
+        </span>
+        <span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums">
+          <span>
+            <span class="text-gray-500 dark:text-gray-400">{{ t('usage.tokenShort.in') }}</span>
+            <span class="ml-1 font-medium text-gray-900 dark:text-white">{{ pageSummary.inputTokens.toLocaleString() }}</span>
+          </span>
+          <span>
+            <span class="text-gray-500 dark:text-gray-400">{{ t('usage.tokenShort.out') }}</span>
+            <span class="ml-1 font-medium text-gray-900 dark:text-white">{{ pageSummary.outputTokens.toLocaleString() }}</span>
+          </span>
+          <span>
+            <span class="text-sky-600/80 dark:text-sky-400/80">{{ t('usage.tokenShort.cacheRead') }}</span>
+            <span class="ml-1 font-medium text-sky-600 dark:text-sky-400">{{ pageSummary.cacheReadTokens.toLocaleString() }}</span>
+          </span>
+          <span>
+            <span class="text-amber-600/80 dark:text-amber-400/80">{{ t('usage.tokenShort.cacheWrite') }}</span>
+            <span class="ml-1 font-medium text-amber-600 dark:text-amber-400">{{ pageSummary.cacheCreationTokens.toLocaleString() }}</span>
+          </span>
+          <span>
+            <span class="text-gray-500 dark:text-gray-400">{{ t('usage.summary.tokens') }}:</span>
+            <span class="ml-1 font-semibold text-primary-600 dark:text-primary-400">{{ pageSummary.totalTokens.toLocaleString() }}</span>
+          </span>
+        </span>
+        <span>
+          <span class="text-gray-500 dark:text-gray-400">{{ t('usage.summary.actualCost') }}:</span>
+          <span class="ml-1 font-semibold tabular-nums text-green-600 dark:text-green-400">${{ formatSummaryCost(pageSummary.actualCost) }}</span>
+        </span>
+        <span v-if="showAccountBilling">
+          <span class="text-gray-500 dark:text-gray-400">{{ t('usage.summary.accountCost') }}:</span>
+          <span class="ml-1 font-semibold tabular-nums text-orange-600 dark:text-orange-400">${{ formatSummaryCost(pageSummary.accountCost) }}</span>
+        </span>
+      </div>
     </div>
   </div>
 
@@ -530,7 +651,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort } from '@/utils/format'
@@ -577,13 +698,14 @@ function accountBilled(row: { total_cost?: number | null; account_stats_cost?: n
 
 
 import DataTable from '@/components/common/DataTable.vue'
-import RoutingInfoPanel from './RoutingInfoPanel.vue'
+import UsageDetailPanel from './UsageDetailPanel.vue'
 import { routingChip } from '@/utils/routingLabels'
 import EmptyState from '@/components/common/EmptyState.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { fetchBatch, getEntry } from '@/utils/ipGeoLookup'
-import type { AdminUsageLog } from '@/types'
+import type { AdminUsageLog, UsageStatsResponse } from '@/types'
+import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import type { Column } from '@/components/common/types'
 
 interface Props {
@@ -597,6 +719,10 @@ interface Props {
   showUpstreamEndpoint?: boolean
   /** 嵌入统一卡片内使用：去掉自身卡片外观 */
   flat?: boolean
+  /** 从负载明细等入口深链定位时的高亮行 ID，匹配时自动展开详情 */
+  highlightRowId?: number | null
+  /** 当前筛选条件的统计汇总（用于表尾总计展示） */
+  summary?: AdminUsageStatsResponse | UsageStatsResponse | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -606,7 +732,9 @@ const props = withDefaults(defineProps<Props>(), {
   defaultSortOrder: 'asc',
   showAccountBilling: true,
   showUpstreamEndpoint: true,
-  flat: false
+  flat: false,
+  highlightRowId: null,
+  summary: null,
 })
 const emit = defineEmits<{
   userClick: [userID: number, email?: string]
@@ -621,13 +749,109 @@ const showAccountBilling = props.showAccountBilling
 const showUpstreamEndpoint = props.showUpstreamEndpoint
 const ipGeoBatchLoading = ref(false)
 
-// 选号列:点 chip 在行下方展开选号经过,默认全部收起
-const expandedRoutingIds = ref<number[]>([])
-const isRoutingExpanded = (id: number) => expandedRoutingIds.value.includes(id)
-const toggleRouting = (id: number) => {
-  expandedRoutingIds.value = isRoutingExpanded(id)
-    ? expandedRoutingIds.value.filter((x) => x !== id)
-    : [...expandedRoutingIds.value, id]
+// 独立窄列放置展开按钮，解耦 #cell-user，确保隐藏 user 列或用户侧表格仍可展开详情
+const tableColumns = computed<Column[]>(() => [
+  { key: '__expand', label: '', sortable: false, class: 'w-9 min-w-9 !px-2 text-center' },
+  ...props.columns,
+])
+
+// 通用行展开：每条正常请求都可展开查看详情面板（含元信息、提示词摘要、Token/费用拆解与路由链路）
+const expandedRowIds = ref<number[]>([])
+const autoExpandedHighlightId = ref<number | null>(null)
+const isRowExpanded = (id: number) => expandedRowIds.value.includes(id)
+const toggleRowExpanded = (id: number) => {
+  expandedRowIds.value = isRowExpanded(id)
+    ? expandedRowIds.value.filter((x) => x !== id)
+    : [...expandedRowIds.value, id]
+}
+
+watch(
+  [() => props.highlightRowId, () => props.data],
+  ([highlightId, rows]) => {
+    if (highlightId == null) {
+      autoExpandedHighlightId.value = null
+      return
+    }
+    if (autoExpandedHighlightId.value === highlightId) return
+    const matched = rows.find((row) => row.id === highlightId)
+    if (!matched) return
+    autoExpandedHighlightId.value = highlightId
+    if (!isRowExpanded(matched.id)) {
+      expandedRowIds.value = [...expandedRowIds.value, matched.id]
+    }
+  },
+  { immediate: true }
+)
+
+const isCompactRequest = (row: AdminUsageLog): boolean =>
+  Boolean(row.request_metadata?.is_compact) || Boolean(row.inbound_endpoint?.toLowerCase().includes('/compact'))
+
+const formatCompactBytes = (bytes: number | null | undefined): string => {
+  if (bytes == null || Number.isNaN(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+const compactBadgeTitle = (row: AdminUsageLog): string => {
+  const meta = row.request_metadata
+  if (!meta) return t('usage.compactBadge')
+  const parts: string[] = []
+  if (meta.compact_mode) {
+    parts.push(t('usage.compactTooltipMode', { mode: meta.compact_mode }))
+  }
+  if (meta.compact_session_key) {
+    parts.push(t('usage.compactTooltipSession', { session: meta.compact_session_key }))
+  }
+  if (meta.pre_compact_context_bytes > 0 || meta.post_compact_context_bytes > 0) {
+    parts.push(
+      t('usage.compactTooltipBytes', {
+        before: formatCompactBytes(meta.pre_compact_context_bytes),
+        after: formatCompactBytes(meta.post_compact_context_bytes),
+      })
+    )
+  }
+  return parts.length > 0 ? parts.join('\n') : t('usage.compactBadge')
+}
+
+const showSummaryBar = computed(() => props.summary != null || props.data.length > 0)
+
+const summaryAccountCost = computed<number | null>(() => {
+  const s = props.summary as (AdminUsageStatsResponse & { total_account_cost?: number }) | null
+  return s?.total_account_cost ?? null
+})
+
+const pageSummary = computed(() => {
+  let inputTokens = 0
+  let outputTokens = 0
+  let cacheReadTokens = 0
+  let cacheCreationTokens = 0
+  let actualCost = 0
+  let accountCost = 0
+  for (const row of props.data) {
+    inputTokens += row.input_tokens || 0
+    outputTokens += row.output_tokens || 0
+    cacheReadTokens += row.cache_read_tokens || 0
+    cacheCreationTokens += row.cache_creation_tokens || 0
+    actualCost += row.actual_cost || 0
+    accountCost += accountBilled(row)
+  }
+  return {
+    count: props.data.length,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    totalTokens: inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens,
+    actualCost,
+    accountCost,
+  }
+})
+
+const formatSummaryCost = (value: number | null | undefined): string => {
+  const n = typeof value === 'number' && !Number.isNaN(value) ? value : 0
+  if (n > 0 && n < 0.0001) return n.toFixed(6)
+  return n.toFixed(4)
 }
 
 const showIpGeoToolbar = computed(() => props.columns.some((col) => col.key === 'ip_address'))

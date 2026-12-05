@@ -36,9 +36,13 @@ function log(id: number, routing_info: RoutingInfo | null): AdminUsageLog {
   } as unknown as AdminUsageLog
 }
 
-function mountTable(data: AdminUsageLog[]) {
+function mountTable(data: AdminUsageLog[], highlightRowId?: number | null) {
   return mount(UsageTable, {
-    props: { data, columns: [{ key: 'user', label: 'user' }, { key: 'routing', label: '选号' }] },
+    props: {
+      data,
+      columns: [{ key: 'user', label: 'user' }, { key: 'routing', label: '选号' }],
+      highlightRowId,
+    },
     global: { plugins: [i18n] },
   })
 }
@@ -79,5 +83,60 @@ describe('UsageTable routing column', () => {
     await wrapper.findAll('[data-test="routing-chip"]')[1].trigger('click')
     expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(1)
     expect(wrapper.find('[data-test="routing-info-attempts"]').exists()).toBe(false)
+  })
+
+  it('highlights and auto-expands the target row when highlightRowId matches a row with routing info', () => {
+    const wrapper = mountTable([log(1, loadBalanceInfoFixture), log(2, switchedInfoFixture)], 2)
+    expect(wrapper.get('tr[data-row-id="2"]').attributes('data-highlighted')).toBe('true')
+    expect(wrapper.get('tr[data-row-id="1"]').attributes('data-highlighted')).toBeUndefined()
+    expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="routing-info-attempt"]')).toHaveLength(2)
+  })
+
+  it('highlights and auto-expands detail panel even when routing_info is null', () => {
+    const wrapper = mountTable([log(1, loadBalanceInfoFixture), log(6, null)], 6)
+    expect(wrapper.get('tr[data-row-id="6"]').attributes('data-highlighted')).toBe('true')
+    expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="usage-detail-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="routing-info"]').exists()).toBe(false)
+  })
+
+  it('toggles detail panel for normal rows without routing_info via detail toggle button', async () => {
+    const wrapper = mountTable([log(6, null)])
+    expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(0)
+
+    const toggleBtn = wrapper.get('[data-test="usage-detail-toggle"]')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+
+    await toggleBtn.trigger('click')
+    expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="usage-detail-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="usage-detail-metadata-empty"]').exists()).toBe(true)
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+
+    await toggleBtn.trigger('click')
+    expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(0)
+  })
+
+  it('still renders expand toggle and opens UsageDetailPanel when columns do not include user', async () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [log(9, null)],
+        columns: [{ key: 'model', label: 'Model' }],
+      },
+      global: { plugins: [i18n] },
+    })
+
+    const toggleBtn = wrapper.get('[data-test="usage-detail-toggle"]')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-test="usage-detail-panel"]').exists()).toBe(false)
+
+    await toggleBtn.trigger('click')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('[data-test="usage-detail-panel"]').exists()).toBe(true)
+
+    await toggleBtn.trigger('click')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-test="usage-detail-panel"]').exists()).toBe(false)
   })
 })

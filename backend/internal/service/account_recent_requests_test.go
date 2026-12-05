@@ -88,11 +88,27 @@ func TestGetAccountRecentRequests_EmptyWindowSkipsDetailQuery(t *testing.T) {
 func TestGetAccountRecentRequests_QueriesNewestItemsWithSameWindow(t *testing.T) {
 	start := time.Date(2026, 9, 7, 10, 0, 0, 0, time.UTC)
 	end := start.Add(15 * time.Minute)
+	avgDur := 950.5
+	avgFirst := 210.0
 	repo := &accountRecentRequestsRepoStub{
 		breakdown: &usagestats.AccountRecentRequestBreakdown{
 			TotalRequests: 5,
-			ByAPIKey:      []usagestats.AccountRecentAPIKeyStat{{APIKeyID: 3, Name: "k", Count: 5, Cost: 1}},
-			ByModel:       []usagestats.AccountRecentModelStat{{Model: "m", Count: 5, Cost: 1}},
+			Summary: usagestats.AccountRecentRequestSummary{
+				DistinctUsers:       2,
+				DistinctAPIKeys:     1,
+				DistinctModels:      1,
+				AvgDurationMs:       &avgDur,
+				AvgFirstTokenMs:     &avgFirst,
+				InputTokens:         100,
+				OutputTokens:        200,
+				CacheReadTokens:     50,
+				CacheCreationTokens: 25,
+				TotalTokens:         375,
+				TotalCost:           1.2,
+				ActualCost:          1.0,
+			},
+			ByAPIKey: []usagestats.AccountRecentAPIKeyStat{{APIKeyID: 3, Name: "k", Count: 5, Cost: 1}},
+			ByModel:  []usagestats.AccountRecentModelStat{{Model: "m", Count: 5, Cost: 1}},
 		},
 		items: []UsageLog{{ID: 2}, {ID: 1}},
 	}
@@ -101,6 +117,20 @@ func TestGetAccountRecentRequests_QueriesNewestItemsWithSameWindow(t *testing.T)
 	result, err := svc.GetAccountRecentRequests(context.Background(), 42, start, end, 2)
 	require.NoError(t, err)
 	require.Equal(t, int64(5), result.TotalRequests)
+	require.Equal(t, int64(2), result.Summary.DistinctUsers)
+	require.Equal(t, int64(1), result.Summary.DistinctAPIKeys)
+	require.Equal(t, int64(1), result.Summary.DistinctModels)
+	require.NotNil(t, result.Summary.AvgDurationMs)
+	require.InDelta(t, 950.5, *result.Summary.AvgDurationMs, 1e-9)
+	require.NotNil(t, result.Summary.AvgFirstTokenMs)
+	require.InDelta(t, 210.0, *result.Summary.AvgFirstTokenMs, 1e-9)
+	require.Equal(t, int64(100), result.Summary.InputTokens)
+	require.Equal(t, int64(200), result.Summary.OutputTokens)
+	require.Equal(t, int64(50), result.Summary.CacheReadTokens)
+	require.Equal(t, int64(25), result.Summary.CacheCreationTokens)
+	require.Equal(t, int64(375), result.Summary.TotalTokens)
+	require.InDelta(t, 1.2, result.Summary.TotalCost, 1e-9)
+	require.InDelta(t, 1.0, result.Summary.ActualCost, 1e-9)
 	require.Len(t, result.Items, 2)
 	require.Equal(t, int64(2), result.Items[0].ID)
 	require.Len(t, result.ByAPIKey, 1)

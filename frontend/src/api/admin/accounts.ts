@@ -12,6 +12,8 @@ import type {
   AccountUsageInfo,
   WindowStats,
   ClaudeModel,
+  AccountWindowSummary,
+  AccountAllTimeStats,
   AccountUsageStatsResponse,
   TempUnschedulableStatus,
   AdminDataPayload,
@@ -30,6 +32,13 @@ import type {
   ClearAccountRuntimeBlocksRequest,
   ClearAccountRuntimeBlocksResponse
 } from '@/types'
+
+export type {
+  WindowStats,
+  AccountWindowSummary,
+  AccountAllTimeStats,
+  AccountUsageStatsResponse
+}
 
 /**
  * List all accounts with pagination
@@ -195,8 +204,24 @@ export interface AccountRecentRequestItem {
   input_tokens: number
   output_tokens: number
   cache_read_tokens?: number
+  cache_creation_tokens?: number
   total_cost: number
   actual_cost: number
+}
+
+export interface AccountRecentRequestSummary {
+  distinct_users: number
+  distinct_api_keys?: number
+  distinct_models: number
+  avg_duration_ms?: number | null
+  avg_first_token_ms?: number | null
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_tokens?: number
+  total_tokens?: number
+  total_cost?: number
+  actual_cost?: number
 }
 
 export interface AccountRecentRequestsByApiKey {
@@ -219,6 +244,7 @@ export interface AccountRecentRequestsResponse {
   max_concurrency: number
   waiting_count: number
   total_requests: number
+  summary?: AccountRecentRequestSummary
   items: AccountRecentRequestItem[]
   by_api_key: AccountRecentRequestsByApiKey[]
   by_model: AccountRecentRequestsByModel[]

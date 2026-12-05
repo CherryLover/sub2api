@@ -1608,4 +1608,74 @@ describe('AccountUsageCell', () => {
     expect(wrapper.text()).not.toContain('7d S')
     expect(wrapper.text()).not.toContain('7d F')
   })
+
+  it('Anthropic OAuth 将 5h/7d/7d Sonnet/7d Fable 的 window_stats 全部透传给 UsageProgressBar', async () => {
+    const stats5h = { requests: 12, tokens: 12000, cost: 0.45, user_cost: 0.6 }
+    const stats7d = { requests: 340, tokens: 560000, cost: 15.2, user_cost: 20.1 }
+    const statsSonnet = { requests: 80, tokens: 120000, cost: 4.5, user_cost: 6.0 }
+    const statsFable = { requests: 5, tokens: 8000, cost: 0.25, user_cost: 0.3 }
+
+    getUsage.mockResolvedValue({
+      source: 'active',
+      five_hour: {
+        utilization: 20,
+        resets_at: '2026-07-03T10:00:00Z',
+        remaining_seconds: 3600,
+        window_stats: stats5h
+      },
+      seven_day: {
+        utilization: 55,
+        resets_at: '2026-07-06T22:00:00Z',
+        remaining_seconds: 300000,
+        window_stats: stats7d
+      },
+      seven_day_sonnet: {
+        utilization: 30,
+        resets_at: '2026-07-06T22:00:00Z',
+        remaining_seconds: 300000,
+        window_stats: statsSonnet
+      },
+      seven_day_fable: {
+        utilization: 10,
+        resets_at: '2026-07-06T22:00:00Z',
+        remaining_seconds: 300000,
+        window_stats: statsFable
+      }
+    })
+
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({
+          id: 3003,
+          platform: 'anthropic',
+          type: 'oauth',
+          extra: {}
+        })
+      },
+      global: {
+        stubs: {
+          UsageProgressBar: {
+            name: 'UsageProgressBar',
+            props: ['label', 'utilization', 'resetsAt', 'windowStats', 'color'],
+            template: '<div class="usage-bar">{{ label }}</div>'
+          },
+          AccountQuotaInfo: true
+        }
+      }
+    })
+
+    await flushPromises()
+
+    const bars = wrapper.findAllComponents({ name: 'UsageProgressBar' })
+    expect(bars).toHaveLength(4)
+    expect(bars[0].props('label')).toBe('5h')
+    expect(bars[0].props('windowStats')).toEqual(stats5h)
+    expect(bars[1].props('label')).toBe('7d')
+    expect(bars[1].props('windowStats')).toEqual(stats7d)
+    expect(bars[2].props('label')).toBe('7d S')
+    expect(bars[2].props('windowStats')).toEqual(statsSonnet)
+    expect(bars[3].props('label')).toBe('7d F')
+    expect(bars[3].props('windowStats')).toEqual(statsFable)
+    wrapper.unmount()
+  })
 })

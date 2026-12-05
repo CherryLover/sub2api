@@ -470,6 +470,24 @@ type BatchUpdateRedeemCodesRequest struct {
 	Fields BatchUpdateRedeemCodeFields `json:"fields" binding:"required"`
 }
 
+// UsageRequestMetadata 请求结构化元信息与压缩请求摘要（独立表 usage_request_metadata）。
+type UsageRequestMetadata struct {
+	UsageLogID              int64     `json:"usage_log_id"`
+	RequestID               string    `json:"request_id,omitempty"`
+	IsCompact               bool      `json:"is_compact"`
+	CompactMode             string    `json:"compact_mode,omitempty"`
+	CompactSessionKey       string    `json:"compact_session_key,omitempty"`
+	PreCompactContextBytes  int       `json:"pre_compact_context_bytes"`
+	PostCompactContextBytes int       `json:"post_compact_context_bytes"`
+	MessageCount            int       `json:"message_count"`
+	SystemChars             int       `json:"system_chars"`
+	ToolsCount              int       `json:"tools_count"`
+	ToolsChars              int       `json:"tools_chars"`
+	RequestBodyBytes        int       `json:"request_body_bytes"`
+	PromptPreview           string    `json:"prompt_preview,omitempty"`
+	CreatedAt               time.Time `json:"created_at"`
+}
+
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。
 type UsageLog struct {
 	ID        int64  `json:"id"`
@@ -579,6 +597,9 @@ type AdminUsageLog struct {
 	// RoutingInfo 选号信息（选号方式、候选账号、排队等待、failover 尝试）；
 	// 历史记录或未记录轨迹的请求为 null。
 	RoutingInfo *service.RoutingInfo `json:"routing_info"`
+
+	// RequestMetadata 请求结构化元信息与压缩请求标识（仅管理员可见，关联独立表 usage_request_metadata，7 天保留）。
+	RequestMetadata *UsageRequestMetadata `json:"request_metadata,omitempty"`
 
 	// Account 最小账号信息（避免泄露敏感字段）
 	Account *AccountSummary `json:"account,omitempty"`

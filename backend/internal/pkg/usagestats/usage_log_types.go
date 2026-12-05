@@ -307,12 +307,13 @@ type PlatformDashboardStats struct {
 
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters struct {
-	UserID    int64
-	APIKeyID  int64
-	AccountID int64
-	GroupID   int64
-	RequestID string
-	Model     string
+	UsageLogID int64
+	UserID     int64
+	APIKeyID   int64
+	AccountID  int64
+	GroupID    int64
+	RequestID  string
+	Model      string
 	// ModelFilterSource controls how Model is matched. Empty preserves raw usage_logs.model semantics.
 	ModelFilterSource     string
 	RequestType           *int16
@@ -416,13 +417,53 @@ type AccountUsageSummary struct {
 	} `json:"highest_request_day"`
 }
 
+// AccountWindowSummary 表示账号单个时间窗口（如 5h / 7d / today / 30d）的统一结构化统计记录。
+type AccountWindowSummary struct {
+	Key                 string     `json:"key"`
+	Label               string     `json:"label,omitempty"`
+	Active              bool       `json:"active"`
+	WindowStart         *time.Time `json:"window_start,omitempty"`
+	WindowEnd           *time.Time `json:"window_end,omitempty"`
+	ResetsAt            *time.Time `json:"resets_at,omitempty"`
+	RemainingSeconds    int        `json:"remaining_seconds,omitempty"`
+	Utilization         *float64   `json:"utilization,omitempty"`
+	Requests            int64      `json:"requests"`
+	Tokens              int64      `json:"tokens"`
+	InputTokens         int64      `json:"input_tokens,omitempty"`
+	OutputTokens        int64      `json:"output_tokens,omitempty"`
+	CacheReadTokens     int64      `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens int64      `json:"cache_creation_tokens,omitempty"`
+	Cost                float64    `json:"cost"`
+	UserCost            float64    `json:"user_cost"`
+	StandardCost        float64    `json:"standard_cost"`
+}
+
+// AccountAllTimeStats 表示账号从创建至今（全部历史 usage_logs）的累计总体数据。
+type AccountAllTimeStats struct {
+	TotalRequests       int64      `json:"total_requests"`
+	TotalTokens         int64      `json:"total_tokens"`
+	InputTokens         int64      `json:"input_tokens"`
+	OutputTokens        int64      `json:"output_tokens"`
+	CacheReadTokens     int64      `json:"cache_read_tokens"`
+	CacheCreationTokens int64      `json:"cache_creation_tokens"`
+	TotalCost           float64    `json:"total_cost"`
+	TotalUserCost       float64    `json:"total_user_cost"`
+	TotalStandardCost   float64    `json:"total_standard_cost"`
+	ActualDaysUsed      int        `json:"actual_days_used"`
+	FirstUsedAt         *time.Time `json:"first_used_at,omitempty"`
+	LastUsedAt          *time.Time `json:"last_used_at,omitempty"`
+	AccountCreatedAt    *time.Time `json:"account_created_at,omitempty"`
+}
+
 // AccountUsageStatsResponse represents the full usage statistics response for an account
 type AccountUsageStatsResponse struct {
-	History           []AccountUsageHistory `json:"history"`
-	Summary           AccountUsageSummary   `json:"summary"`
-	Models            []ModelStat           `json:"models"`
-	Endpoints         []EndpointStat        `json:"endpoints"`
-	UpstreamEndpoints []EndpointStat        `json:"upstream_endpoints"`
+	History           []AccountUsageHistory  `json:"history"`
+	Summary           AccountUsageSummary    `json:"summary"`
+	Models            []ModelStat            `json:"models"`
+	Endpoints         []EndpointStat         `json:"endpoints"`
+	UpstreamEndpoints []EndpointStat         `json:"upstream_endpoints"`
+	Windows           []AccountWindowSummary `json:"windows,omitempty"`
+	AllTime           *AccountAllTimeStats   `json:"all_time,omitempty"`
 }
 
 // APIKeyUsageAggregate 表示单个 API Key 在某个时间窗口内的用量聚合结果。

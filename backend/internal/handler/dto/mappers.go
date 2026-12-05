@@ -594,6 +594,29 @@ func AccountSummaryFromService(a *service.Account) *AccountSummary {
 	}
 }
 
+// UsageRequestMetadataFromService converts service.UsageRequestMetadata to DTO.
+func UsageRequestMetadataFromService(m *service.UsageRequestMetadata) *UsageRequestMetadata {
+	if m == nil {
+		return nil
+	}
+	return &UsageRequestMetadata{
+		UsageLogID:              m.UsageLogID,
+		RequestID:               m.RequestID,
+		IsCompact:               m.IsCompact,
+		CompactMode:             m.CompactMode,
+		CompactSessionKey:       m.CompactSessionKey,
+		PreCompactContextBytes:  m.PreCompactContextBytes,
+		PostCompactContextBytes: m.PostCompactContextBytes,
+		MessageCount:            m.MessageCount,
+		SystemChars:             m.SystemChars,
+		ToolsCount:              m.ToolsCount,
+		ToolsChars:              m.ToolsChars,
+		RequestBodyBytes:        m.RequestBodyBytes,
+		PromptPreview:           m.PromptPreview,
+		CreatedAt:               m.CreatedAt,
+	}
+}
+
 func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 	// 普通用户 DTO：严禁包含管理员字段（例如 account_rate_multiplier、account、upstream_model）。
 	requestType := l.EffectiveRequestType()
@@ -687,6 +710,7 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 		AccountStatsCost:      l.AccountStatsCost,
 		IPAddress:             l.IPAddress,
 		RoutingInfo:           l.RoutingInfo,
+		RequestMetadata:       UsageRequestMetadataFromService(l.RequestMetadata),
 		Account:               AccountSummaryFromService(l.Account),
 	}
 }

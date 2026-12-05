@@ -119,6 +119,33 @@ func TestAdminUsageListRequestIDFilter(t *testing.T) {
 	require.Equal(t, "req-0123", repo.listFilters.RequestID)
 }
 
+func TestAdminUsageListUsageLogIDFilter(t *testing.T) {
+	repo := &adminUsageRepoCapture{}
+	router := newAdminUsageRequestTypeTestRouter(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/usage?usage_log_id=12345&request_id=req-abc&account_id=2", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, int64(12345), repo.listFilters.UsageLogID)
+	require.Equal(t, "req-abc", repo.listFilters.RequestID)
+	require.Equal(t, int64(2), repo.listFilters.AccountID)
+}
+
+func TestAdminUsageListInvalidUsageLogID(t *testing.T) {
+	for _, raw := range []string{"0", "-5", "not-a-number"} {
+		repo := &adminUsageRepoCapture{}
+		router := newAdminUsageRequestTypeTestRouter(repo)
+
+		req := httptest.NewRequest(http.MethodGet, "/admin/usage?usage_log_id="+raw, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code, "usage_log_id=%s should return 400", raw)
+	}
+}
+
 func TestAdminUsageListInvalidExactTotal(t *testing.T) {
 	repo := &adminUsageRepoCapture{}
 	router := newAdminUsageRequestTypeTestRouter(repo)
@@ -200,4 +227,38 @@ func TestAdminUsageStatsInvalidStream(t *testing.T) {
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestAdminUsageStatsExactIDFilters(t *testing.T) {
+	repo := &adminUsageRepoCapture{}
+	router := newAdminUsageRequestTypeTestRouter(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/usage/stats?usage_log_id=12345&request_id=req-abc&nocache=1", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, int64(12345), repo.statsFilters.UsageLogID)
+	require.Equal(t, "req-abc", repo.statsFilters.RequestID)
+}
+
+func TestAdminUsageStatsInvalidUsageLogID(t *testing.T) {
+	repo := &adminUsageRepoCapture{}
+	router := newAdminUsageRequestTypeTestRouter(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/usage/stats?usage_log_id=0", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestUsageStatsCacheKeyIncludesExactFilters(t *testing.T) {
+	base := usageStatsCacheKey(usagestats.UsageLogFilters{AccountID: 2})
+	withID := usageStatsCacheKey(usagestats.UsageLogFilters{AccountID: 2, UsageLogID: 12345})
+	withReqID := usageStatsCacheKey(usagestats.UsageLogFilters{AccountID: 2, RequestID: "req-abc"})
+
+	require.NotEqual(t, base, withID)
+	require.NotEqual(t, base, withReqID)
+	require.NotEqual(t, withID, withReqID)
 }

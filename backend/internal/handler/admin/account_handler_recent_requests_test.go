@@ -223,6 +223,10 @@ func TestAccountRecentRequests_EmptyWindow(t *testing.T) {
 	require.Contains(t, body, `"items":[]`)
 	require.Contains(t, body, `"by_api_key":[]`)
 	require.Contains(t, body, `"by_model":[]`)
+	require.Contains(t, body, `"summary":{`)
+	require.Nil(t, data.Summary.AvgDurationMs)
+	require.Nil(t, data.Summary.AvgFirstTokenMs)
+	require.Equal(t, int64(0), data.Summary.TotalTokens)
 	require.Equal(t, 0, repo.listCalls, "整窗为空时不应再查明细")
 }
 
@@ -231,9 +235,25 @@ func TestAccountRecentRequests_AggregatesAndItems(t *testing.T) {
 	upstream := "grok-4.3"
 	duration := 1200
 	firstToken := 300
+	avgDuration := 1050.5
+	avgFirstToken := 280.0
 	repo := &recentRequestsRepoStub{
 		breakdown: &usagestats.AccountRecentRequestBreakdown{
 			TotalRequests: 12,
+			Summary: usagestats.AccountRecentRequestSummary{
+				DistinctUsers:       3,
+				DistinctAPIKeys:     2,
+				DistinctModels:      2,
+				AvgDurationMs:       &avgDuration,
+				AvgFirstTokenMs:     &avgFirstToken,
+				InputTokens:         120,
+				OutputTokens:        880,
+				CacheReadTokens:     60,
+				CacheCreationTokens: 40,
+				TotalTokens:         1100,
+				TotalCost:           0.0012,
+				ActualCost:          0.0008,
+			},
 			ByAPIKey: []usagestats.AccountRecentAPIKeyStat{
 				{APIKeyID: 3, Name: "jerry", Count: 10, Cost: 0.0007},
 				{APIKeyID: 5, Name: "tom", Count: 2, Cost: 0.0001},
@@ -245,25 +265,26 @@ func TestAccountRecentRequests_AggregatesAndItems(t *testing.T) {
 		},
 		items: []service.UsageLog{
 			{
-				ID:              4854,
-				UserID:          1,
-				APIKeyID:        3,
-				AccountID:       2,
-				RequestID:       "req-newest",
-				Model:           "grok-4.3",
-				RequestedModel:  "grok-3-mini",
-				UpstreamModel:   &upstream,
-				RequestType:     service.RequestTypeStream,
-				DurationMs:      &duration,
-				FirstTokenMs:    &firstToken,
-				InputTokens:     7,
-				OutputTokens:    111,
-				CacheReadTokens: 5,
-				TotalCost:       0.000072,
-				ActualCost:      0.000036,
-				CreatedAt:       now,
-				User:            &service.User{ID: 1, Email: "jerry@example.com"},
-				APIKey:          &service.APIKey{ID: 3, Name: "jerry", Key: "sk-live-should-not-leak"},
+				ID:                  4854,
+				UserID:              1,
+				APIKeyID:            3,
+				AccountID:           2,
+				RequestID:           "req-newest",
+				Model:               "grok-4.3",
+				RequestedModel:      "grok-3-mini",
+				UpstreamModel:       &upstream,
+				RequestType:         service.RequestTypeStream,
+				DurationMs:          &duration,
+				FirstTokenMs:        &firstToken,
+				InputTokens:         7,
+				OutputTokens:        111,
+				CacheReadTokens:     5,
+				CacheCreationTokens: 9,
+				TotalCost:           0.000072,
+				ActualCost:          0.000036,
+				CreatedAt:           now,
+				User:                &service.User{ID: 1, Email: "jerry@example.com"},
+				APIKey:              &service.APIKey{ID: 3, Name: "jerry", Key: "sk-live-should-not-leak"},
 			},
 			{
 				// 用户 / Key 已删除：关联补不齐，只回 id。
@@ -301,6 +322,20 @@ func TestAccountRecentRequests_AggregatesAndItems(t *testing.T) {
 	require.Equal(t, 3, data.MaxConcurrency)
 	require.Equal(t, 2, data.WaitingCount)
 	require.Equal(t, int64(12), data.TotalRequests, "total_requests 来自整窗聚合，不受 items 条数影响")
+	require.Equal(t, int64(3), data.Summary.DistinctUsers)
+	require.Equal(t, int64(2), data.Summary.DistinctAPIKeys)
+	require.Equal(t, int64(2), data.Summary.DistinctModels)
+	require.NotNil(t, data.Summary.AvgDurationMs)
+	require.InDelta(t, 1050.5, *data.Summary.AvgDurationMs, 1e-9)
+	require.NotNil(t, data.Summary.AvgFirstTokenMs)
+	require.InDelta(t, 280.0, *data.Summary.AvgFirstTokenMs, 1e-9)
+	require.Equal(t, int64(120), data.Summary.InputTokens)
+	require.Equal(t, int64(880), data.Summary.OutputTokens)
+	require.Equal(t, int64(60), data.Summary.CacheReadTokens)
+	require.Equal(t, int64(40), data.Summary.CacheCreationTokens)
+	require.Equal(t, int64(1100), data.Summary.TotalTokens)
+	require.InDelta(t, 0.0012, data.Summary.TotalCost, 1e-12)
+	require.InDelta(t, 0.0008, data.Summary.ActualCost, 1e-12)
 
 	require.Len(t, data.ByAPIKey, 2)
 	require.Equal(t, int64(3), data.ByAPIKey[0].APIKeyID)
@@ -333,6 +368,7 @@ func TestAccountRecentRequests_AggregatesAndItems(t *testing.T) {
 	require.Equal(t, 7, newest.InputTokens)
 	require.Equal(t, 111, newest.OutputTokens)
 	require.Equal(t, 5, newest.CacheReadTokens)
+	require.Equal(t, 9, newest.CacheCreationTokens)
 	require.InDelta(t, 0.000072, newest.TotalCost, 1e-12)
 	require.InDelta(t, 0.000036, newest.ActualCost, 1e-12)
 	require.True(t, newest.CreatedAt.Equal(now))

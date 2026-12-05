@@ -13,10 +13,12 @@ var usageStatsCache = newSnapshotCache(30 * time.Second)
 type usageStatsCacheKeyData struct {
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
+	UsageLogID            int64  `json:"usage_log_id"`
 	UserID                int64  `json:"user_id"`
 	APIKeyID              int64  `json:"api_key_id"`
 	AccountID             int64  `json:"account_id"`
 	GroupID               int64  `json:"group_id"`
+	RequestID             string `json:"request_id"`
 	Model                 string `json:"model"`
 	BillingMode           string `json:"billing_mode"`
 	RequestType           *int16 `json:"request_type"`
@@ -37,10 +39,12 @@ func usageStatsCacheKey(filters usagestats.UsageLogFilters) string {
 	return mustMarshalDashboardCacheKey(usageStatsCacheKeyData{
 		StartTime:             start,
 		EndTime:               end,
+		UsageLogID:            filters.UsageLogID,
 		UserID:                filters.UserID,
 		APIKeyID:              filters.APIKeyID,
 		AccountID:             filters.AccountID,
 		GroupID:               filters.GroupID,
+		RequestID:             filters.RequestID,
 		Model:                 filters.Model,
 		BillingMode:           filters.BillingMode,
 		RequestType:           filters.RequestType,

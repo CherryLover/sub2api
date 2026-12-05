@@ -35,6 +35,270 @@
       </div>
 
       <template v-else-if="stats">
+        <!-- All-Time Cumulative Overview -->
+        <div
+          v-if="stats.all_time"
+          data-testid="account-all-time-section"
+          class="card border-indigo-200/80 bg-gradient-to-br from-indigo-50/60 via-white to-white p-4 dark:border-indigo-800/40 dark:from-indigo-950/30 dark:via-dark-700 dark:to-dark-700"
+        >
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.accounts.stats.allTimeSection') }}
+              </h3>
+              <p class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.stats.allTimeSubtitle') }}
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+              <span v-if="allTimeCreatedAt">
+                {{ t('admin.accounts.stats.accountCreatedAt') }}:
+                <strong class="font-medium tabular-nums text-gray-700 dark:text-gray-200">{{
+                  allTimeCreatedAt
+                }}</strong>
+              </span>
+              <span>
+                {{ t('admin.accounts.stats.allTimeActiveDays') }}:
+                <strong class="font-medium tabular-nums text-gray-700 dark:text-gray-200">{{
+                  t('admin.accounts.stats.daysUnit', { days: stats.all_time.actual_days_used })
+                }}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <!-- All-time requests -->
+            <div class="rounded-lg border border-gray-100 bg-white/80 p-3 dark:border-dark-600 dark:bg-dark-800/70">
+              <div class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.stats.allTimeRequests') }}
+              </div>
+              <div
+                data-testid="all-time-requests"
+                class="mt-1 text-xl font-bold tabular-nums text-gray-900 dark:text-white"
+              >
+                {{ stats.all_time.total_requests.toLocaleString() }}
+              </div>
+              <div class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.stats.allTimeActiveDays') }}:
+                {{ t('admin.accounts.stats.daysUnit', { days: stats.all_time.actual_days_used }) }}
+              </div>
+            </div>
+
+            <!-- All-time tokens + 4-way breakdown -->
+            <div class="rounded-lg border border-gray-100 bg-white/80 p-3 dark:border-dark-600 dark:bg-dark-800/70">
+              <div class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.stats.allTimeTokens') }}
+              </div>
+              <div
+                data-testid="all-time-tokens"
+                class="mt-1 text-xl font-bold tabular-nums text-gray-900 dark:text-white"
+                :title="stats.all_time.total_tokens.toLocaleString()"
+              >
+                {{ formatTokens(stats.all_time.total_tokens) }}
+              </div>
+              <div class="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                <span>
+                  {{ t('usage.inputTokensShort') }}:
+                  <strong class="font-medium tabular-nums text-gray-700 dark:text-gray-200">{{
+                    formatTokens(stats.all_time.input_tokens)
+                  }}</strong>
+                </span>
+                <span>
+                  {{ t('usage.outputTokensShort') }}:
+                  <strong class="font-medium tabular-nums text-gray-700 dark:text-gray-200">{{
+                    formatTokens(stats.all_time.output_tokens)
+                  }}</strong>
+                </span>
+                <span>
+                  {{ t('usage.cacheReadShort') }}:
+                  <strong class="font-medium tabular-nums text-gray-700 dark:text-gray-200">{{
+                    formatTokens(stats.all_time.cache_read_tokens)
+                  }}</strong>
+                </span>
+                <span>
+                  {{ t('usage.cacheCreationShort') }}:
+                  <strong class="font-medium tabular-nums text-gray-700 dark:text-gray-200">{{
+                    formatTokens(stats.all_time.cache_creation_tokens)
+                  }}</strong>
+                </span>
+              </div>
+            </div>
+
+            <!-- All-time cost -->
+            <div class="rounded-lg border border-gray-100 bg-white/80 p-3 dark:border-dark-600 dark:bg-dark-800/70">
+              <div class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.stats.allTimeCost') }}
+              </div>
+              <div
+                data-testid="all-time-cost"
+                class="mt-1 text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400"
+              >
+                ${{ formatCost(stats.all_time.total_cost) }}
+              </div>
+              <div class="mt-1 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                <div>
+                  {{ t('usage.userBilled') }}:
+                  <span class="font-medium tabular-nums text-gray-700 dark:text-gray-200"
+                    >${{ formatCost(stats.all_time.total_user_cost) }}</span
+                  >
+                </div>
+                <div>
+                  {{ t('admin.accounts.stats.standardCost') }}:
+                  <span class="font-medium tabular-nums text-gray-700 dark:text-gray-200"
+                    >${{ formatCost(stats.all_time.total_standard_cost) }}</span
+                  >
+                </div>
+              </div>
+            </div>
+
+            <!-- First / Last used -->
+            <div class="rounded-lg border border-gray-100 bg-white/80 p-3 dark:border-dark-600 dark:bg-dark-800/70">
+              <div class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.stats.firstUsedAt') }} / {{ t('admin.accounts.stats.lastUsedAt') }}
+              </div>
+              <div class="mt-1.5 space-y-1.5 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-gray-500 dark:text-gray-400">{{
+                    t('admin.accounts.stats.firstUsedAt')
+                  }}</span>
+                  <span class="font-medium tabular-nums text-gray-800 dark:text-gray-200">{{
+                    formatDateTime(stats.all_time.first_used_at)
+                  }}</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-gray-500 dark:text-gray-400">{{
+                    t('admin.accounts.stats.lastUsedAt')
+                  }}</span>
+                  <span class="font-medium tabular-nums text-gray-800 dark:text-gray-200">{{
+                    formatDateTime(stats.all_time.last_used_at)
+                  }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Unified Time Windows Table -->
+        <div
+          v-if="stats.windows && stats.windows.length > 0"
+          data-testid="account-windows-section"
+          class="card p-4"
+        >
+          <div class="mb-3">
+            <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.accounts.stats.windowsSection') }}
+            </h3>
+            <p class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.stats.windowsSubtitle') }}
+            </p>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-200 text-xs dark:divide-dark-600">
+              <thead>
+                <tr class="text-left text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                  <th class="py-2 pr-3">{{ t('admin.accounts.stats.windowColName') }}</th>
+                  <th class="px-3 py-2">{{ t('admin.accounts.stats.windowColRange') }}</th>
+                  <th class="px-3 py-2">{{ t('admin.accounts.stats.windowColQuota') }}</th>
+                  <th class="px-3 py-2 text-right">{{ t('admin.accounts.stats.windowColRequests') }}</th>
+                  <th class="px-3 py-2 text-right">{{ t('admin.accounts.stats.windowColTokens') }}</th>
+                  <th class="px-3 py-2 text-right">{{ t('admin.accounts.stats.windowColAccountCost') }}</th>
+                  <th class="py-2 pl-3 text-right">{{ t('admin.accounts.stats.windowColUserCost') }}</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+                <tr
+                  v-for="win in stats.windows"
+                  :key="win.key"
+                  :data-testid="`window-row-${win.key}`"
+                  class="hover:bg-gray-50/70 dark:hover:bg-dark-700/40"
+                >
+                  <td class="whitespace-nowrap py-2.5 pr-3">
+                    <div class="flex items-center gap-1.5">
+                      <span class="font-medium text-gray-900 dark:text-white">
+                        {{ getWindowDisplayName(win) }}
+                      </span>
+                      <span
+                        v-if="win.utilization != null"
+                        :class="[
+                          'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                          win.active
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                            : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
+                        ]"
+                      >
+                        {{
+                          win.active
+                            ? t('admin.accounts.stats.windowActive')
+                            : t('admin.accounts.stats.windowInactive')
+                        }}
+                      </span>
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2.5 tabular-nums text-gray-600 dark:text-gray-300">
+                    {{ formatWindowRange(win.window_start, win.window_end) }}
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2.5 tabular-nums">
+                    <div v-if="win.utilization != null" class="flex items-center gap-1.5">
+                      <span
+                        :class="[
+                          'rounded px-1.5 py-0.5 text-[11px] font-semibold',
+                          getUtilizationBadgeClass(win.utilization)
+                        ]"
+                      >
+                        {{ Math.round(win.utilization) }}%
+                      </span>
+                      <span
+                        v-if="win.resets_at"
+                        class="text-[11px] text-gray-500 dark:text-gray-400"
+                        :title="formatDateTime(win.resets_at)"
+                      >
+                        {{ formatShortDateTime(win.resets_at) }}
+                      </span>
+                    </div>
+                    <span v-else class="text-gray-400 dark:text-gray-500">-</span>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums text-gray-900 dark:text-white">
+                    {{ win.requests.toLocaleString() }}
+                  </td>
+                  <td
+                    class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-gray-800 dark:text-gray-200"
+                    :title="formatWindowTokenTitle(win)"
+                  >
+                    <div class="font-medium">{{ formatTokens(win.tokens) }}</div>
+                    <div
+                      v-if="hasWindowTokenBreakdown(win)"
+                      class="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500"
+                    >
+                      {{ t('usage.inputTokensShort') }} {{ formatTokens(win.input_tokens || 0) }} ·
+                      {{ t('usage.outputTokensShort') }} {{ formatTokens(win.output_tokens || 0) }}
+                      <template v-if="(win.cache_read_tokens || 0) > 0 || (win.cache_creation_tokens || 0) > 0">
+                        · {{ t('usage.cacheReadShort') }} {{ formatTokens(win.cache_read_tokens || 0) }} ·
+                        {{ t('usage.cacheCreationShort') }} {{ formatTokens(win.cache_creation_tokens || 0) }}
+                      </template>
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                    ${{ formatCost(win.cost) }}
+                  </td>
+                  <td
+                    class="whitespace-nowrap py-2.5 pl-3 text-right font-medium tabular-nums text-gray-900 dark:text-gray-100"
+                    :title="`${t('admin.accounts.stats.standardCost')}: $${formatCost(win.standard_cost)}`"
+                  >
+                    ${{ formatCost(win.user_cost) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Last 30 Days Section Header -->
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ t('admin.accounts.stats.last30DaysSection') }}
+          </h3>
+        </div>
+
         <!-- Row 1: Main Stats Cards -->
         <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <!-- 30-Day Total Cost -->
@@ -462,7 +726,12 @@ import EndpointDistributionChart from '@/components/charts/EndpointDistributionC
 import Icon from '@/components/icons/Icon.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import { adminAPI } from '@/api/admin'
-import type { Account, AccountDiagnosis, AccountUsageStatsResponse } from '@/types'
+import type {
+  Account,
+  AccountDiagnosis,
+  AccountUsageStatsResponse,
+  AccountWindowSummary
+} from '@/types'
 
 ChartJS.register(
   CategoryScale,
@@ -705,5 +974,84 @@ const formatDuration = (ms: number): string => {
     return `${(ms / 1000).toFixed(2)}s`
   }
   return `${Math.round(ms)}ms`
+}
+
+const formatDateTime = (iso?: string | null): string => {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '-'
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hours = String(d.getHours()).padStart(2, '0')
+  const mins = String(d.getMinutes()).padStart(2, '0')
+  return `${year}-${month}-${day} ${hours}:${mins}`
+}
+
+const formatShortDateTime = (iso?: string | null): string => {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '-'
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hours = String(d.getHours()).padStart(2, '0')
+  const mins = String(d.getMinutes()).padStart(2, '0')
+  return `${month}-${day} ${hours}:${mins}`
+}
+
+const allTimeCreatedAt = computed(() => {
+  const iso = stats.value?.all_time?.account_created_at || props.account?.created_at
+  const formatted = formatDateTime(iso)
+  return formatted === '-' ? '' : formatted
+})
+
+const KNOWN_WINDOW_KEYS = new Set(['5h', '7d', '7d_sonnet', '7d_fable', 'today', '30d'])
+
+const getWindowDisplayName = (win: AccountWindowSummary): string => {
+  if (KNOWN_WINDOW_KEYS.has(win.key)) {
+    return t(`admin.accounts.stats.windowNames.${win.key}`)
+  }
+  return win.label || win.key
+}
+
+const formatWindowRange = (start?: string | null, end?: string | null): string => {
+  const s = formatShortDateTime(start)
+  const e = formatShortDateTime(end)
+  if (s !== '-' && e !== '-') return `${s} ~ ${e}`
+  if (s !== '-') return `${s} ~`
+  if (e !== '-') return `~ ${e}`
+  return '-'
+}
+
+const getUtilizationBadgeClass = (utilization: number): string => {
+  if (utilization >= 100) {
+    return 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+  }
+  if (utilization >= 80) {
+    return 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+  }
+  return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+}
+
+const hasWindowTokenBreakdown = (win: AccountWindowSummary): boolean => {
+  return (
+    (win.input_tokens ?? 0) > 0 ||
+    (win.output_tokens ?? 0) > 0 ||
+    (win.cache_read_tokens ?? 0) > 0 ||
+    (win.cache_creation_tokens ?? 0) > 0
+  )
+}
+
+const formatWindowTokenTitle = (win: AccountWindowSummary): string => {
+  const parts = [`${t('usage.totalTokens')}: ${win.tokens.toLocaleString()}`]
+  if (hasWindowTokenBreakdown(win)) {
+    parts.push(
+      `${t('usage.inputTokensShort')}: ${(win.input_tokens || 0).toLocaleString()}`,
+      `${t('usage.outputTokensShort')}: ${(win.output_tokens || 0).toLocaleString()}`,
+      `${t('usage.cacheReadShort')}: ${(win.cache_read_tokens || 0).toLocaleString()}`,
+      `${t('usage.cacheCreationShort')}: ${(win.cache_creation_tokens || 0).toLocaleString()}`
+    )
+  }
+  return parts.join(' | ')
 }
 </script>

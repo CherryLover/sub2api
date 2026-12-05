@@ -390,6 +390,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
+	wasCompactEndpoint := isOpenAILegacyCompactPath(c)
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
 		return
@@ -401,6 +402,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 与真实 Codex 线型一致（网关链剥头后本级负责恢复，#5586）。
 		service.MarkOpenAINativeCompactionV2(c)
 	}
+	requestMetadata := buildOpenAIResponsesRequestMetadata(c, sessionHashBody, wasCompactEndpoint, legacyCompact, nativeV2)
 	// body-signal compact：上游 unary 等待期间向下游发 SSE 注释行心跳，防止
 	// 反向代理空闲超时掐断长压缩连接（#3887）。首拍延迟一个心跳间隔，快速
 	// 失败仍走 JSON+状态码链路；未标记客户端流式或间隔为 0 时是 no-op。
@@ -728,6 +730,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
+			usageMetadata := requestMetadata.Clone()
+			if usageMetadata != nil && usageMetadata.IsCompact {
+				if postCompactBytes := computePostCompactContextBytes(writerSizeBeforeForward, service.OpenAICompactKeepaliveAdjustedWrittenSize(c)); postCompactBytes > 0 {
+					usageMetadata.PostCompactContextBytes = postCompactBytes
+				}
+			}
 			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
@@ -739,6 +747,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					UserAgent:          userAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
+					RequestMetadata:    usageMetadata,
 					APIKeyService:      h.apiKeyService,
 					QuotaPlatform:      quotaPlatform,
 					SessionID:          sessionID,
@@ -966,6 +975,49 @@ func isBareOpenAIResponsesPath(c *gin.Context) bool {
 func isOpenAIRemoteCompactionV2Request(body []byte) bool {
 	stream, valid := parseOpenAICompatibleStream(body)
 	return valid && stream && service.HasCompactionTriggerInInput(body)
+}
+
+func buildOpenAIResponsesRequestMetadata(
+	c *gin.Context,
+	rawBody []byte,
+	wasCompactEndpoint bool,
+	isLegacyCompactAfterNormalize bool,
+	nativeV2 bool,
+) *service.UsageRequestMetadata {
+	meta := service.ExtractUsageRequestMetadata(rawBody)
+	if meta == nil {
+		return nil
+	}
+	switch {
+	case wasCompactEndpoint:
+		meta.IsCompact = true
+		meta.CompactMode = service.CompactModeEndpoint
+	case isLegacyCompactAfterNormalize || nativeV2:
+		meta.IsCompact = true
+		meta.CompactMode = service.CompactModeBodySignal
+	}
+	if meta.IsCompact {
+		meta.PreCompactContextBytes = len(rawBody)
+		promptCacheKey := ""
+		if gjson.ValidBytes(rawBody) {
+			promptCacheKey = gjson.GetBytes(rawBody, "prompt_cache_key").String()
+		}
+		meta.CompactSessionKey = service.ResolveCompactSessionKey(service.ExtractClientSessionID(c), promptCacheKey)
+	}
+	return meta
+}
+
+func computePostCompactContextBytes(writtenBefore, writtenAfter int) int {
+	if writtenAfter <= 0 {
+		return 0
+	}
+	if writtenBefore < 0 {
+		writtenBefore = 0
+	}
+	if writtenAfter <= writtenBefore {
+		return 0
+	}
+	return writtenAfter - writtenBefore
 }
 
 // normalizeOpenAIResponsesCompactRequest keeps Codex remote compaction v2 on
@@ -1361,6 +1413,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
+			usageMetadata := service.ExtractUsageRequestMetadata(body)
 			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
@@ -1372,6 +1425,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					UserAgent:          userAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
+					RequestMetadata:    usageMetadata,
 					APIKeyService:      h.apiKeyService,
 					QuotaPlatform:      quotaPlatform,
 					SessionID:          sessionID,

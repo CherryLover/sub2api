@@ -37,36 +37,38 @@ type AccountRecentRequestAPIKey struct {
 // 字段名对应 usage_logs 实际列；model 为展示模型（requested_model 回退 model），
 // upstream_model 仅在发生了模型映射时出现。
 type AccountRecentRequestItem struct {
-	ID              int64                       `json:"id"`
-	RequestID       string                      `json:"request_id"`
-	CreatedAt       time.Time                   `json:"created_at"`
-	User            *AccountRecentRequestUser   `json:"user"`
-	APIKey          *AccountRecentRequestAPIKey `json:"api_key"`
-	Model           string                      `json:"model"`
-	UpstreamModel   *string                     `json:"upstream_model,omitempty"`
-	RequestType     string                      `json:"request_type"`
-	Stream          bool                        `json:"stream"`
-	DurationMs      *int                        `json:"duration_ms"`
-	FirstTokenMs    *int                        `json:"first_token_ms"`
-	InputTokens     int                         `json:"input_tokens"`
-	OutputTokens    int                         `json:"output_tokens"`
-	CacheReadTokens int                         `json:"cache_read_tokens"`
-	TotalCost       float64                     `json:"total_cost"`
-	ActualCost      float64                     `json:"actual_cost"`
+	ID                  int64                       `json:"id"`
+	RequestID           string                      `json:"request_id"`
+	CreatedAt           time.Time                   `json:"created_at"`
+	User                *AccountRecentRequestUser   `json:"user"`
+	APIKey              *AccountRecentRequestAPIKey `json:"api_key"`
+	Model               string                      `json:"model"`
+	UpstreamModel       *string                     `json:"upstream_model,omitempty"`
+	RequestType         string                      `json:"request_type"`
+	Stream              bool                        `json:"stream"`
+	DurationMs          *int                        `json:"duration_ms"`
+	FirstTokenMs        *int                        `json:"first_token_ms"`
+	InputTokens         int                         `json:"input_tokens"`
+	OutputTokens        int                         `json:"output_tokens"`
+	CacheReadTokens     int                         `json:"cache_read_tokens"`
+	CacheCreationTokens int                         `json:"cache_creation_tokens"`
+	TotalCost           float64                     `json:"total_cost"`
+	ActualCost          float64                     `json:"actual_cost"`
 }
 
 // AccountRecentRequestsResponse GET /admin/accounts/:id/recent-requests 的响应体。
 // 不含账号凭据、代理等任何敏感字段。
 type AccountRecentRequestsResponse struct {
-	AccountID          int64                                `json:"account_id"`
-	WindowMinutes      int                                  `json:"window_minutes"`
-	CurrentConcurrency int                                  `json:"current_concurrency"`
-	MaxConcurrency     int                                  `json:"max_concurrency"`
-	WaitingCount       int                                  `json:"waiting_count"`
-	TotalRequests      int64                                `json:"total_requests"`
-	Items              []AccountRecentRequestItem           `json:"items"`
-	ByAPIKey           []usagestats.AccountRecentAPIKeyStat `json:"by_api_key"`
-	ByModel            []usagestats.AccountRecentModelStat  `json:"by_model"`
+	AccountID          int64                                  `json:"account_id"`
+	WindowMinutes      int                                    `json:"window_minutes"`
+	CurrentConcurrency int                                    `json:"current_concurrency"`
+	MaxConcurrency     int                                    `json:"max_concurrency"`
+	WaitingCount       int                                    `json:"waiting_count"`
+	TotalRequests      int64                                  `json:"total_requests"`
+	Summary            usagestats.AccountRecentRequestSummary `json:"summary"`
+	Items              []AccountRecentRequestItem             `json:"items"`
+	ByAPIKey           []usagestats.AccountRecentAPIKeyStat   `json:"by_api_key"`
+	ByModel            []usagestats.AccountRecentModelStat    `json:"by_model"`
 }
 
 // GetRecentRequests 返回账号最近 N 分钟的负载明细：当前并发 / 等待数、整窗请求总数、
@@ -112,6 +114,7 @@ func (h *AccountHandler) GetRecentRequests(c *gin.Context) {
 		WindowMinutes:  minutes,
 		MaxConcurrency: account.Concurrency,
 		TotalRequests:  recent.TotalRequests,
+		Summary:        recent.Summary,
 		Items:          make([]AccountRecentRequestItem, 0, len(recent.Items)),
 		ByAPIKey:       recent.ByAPIKey,
 		ByModel:        recent.ByModel,
@@ -148,22 +151,23 @@ func accountRecentRequestItemFromService(l *service.UsageLog) AccountRecentReque
 	}
 
 	item := AccountRecentRequestItem{
-		ID:              l.ID,
-		RequestID:       l.RequestID,
-		CreatedAt:       l.CreatedAt.UTC(),
-		User:            &AccountRecentRequestUser{ID: l.UserID},
-		APIKey:          &AccountRecentRequestAPIKey{ID: l.APIKeyID},
-		Model:           model,
-		UpstreamModel:   l.UpstreamModel,
-		RequestType:     requestType.String(),
-		Stream:          stream,
-		DurationMs:      l.DurationMs,
-		FirstTokenMs:    l.FirstTokenMs,
-		InputTokens:     l.InputTokens,
-		OutputTokens:    l.OutputTokens,
-		CacheReadTokens: l.CacheReadTokens,
-		TotalCost:       l.TotalCost,
-		ActualCost:      l.ActualCost,
+		ID:                  l.ID,
+		RequestID:           l.RequestID,
+		CreatedAt:           l.CreatedAt.UTC(),
+		User:                &AccountRecentRequestUser{ID: l.UserID},
+		APIKey:              &AccountRecentRequestAPIKey{ID: l.APIKeyID},
+		Model:               model,
+		UpstreamModel:       l.UpstreamModel,
+		RequestType:         requestType.String(),
+		Stream:              stream,
+		DurationMs:          l.DurationMs,
+		FirstTokenMs:        l.FirstTokenMs,
+		InputTokens:         l.InputTokens,
+		OutputTokens:        l.OutputTokens,
+		CacheReadTokens:     l.CacheReadTokens,
+		CacheCreationTokens: l.CacheCreationTokens,
+		TotalCost:           l.TotalCost,
+		ActualCost:          l.ActualCost,
 	}
 	if l.User != nil {
 		item.User.Email = l.User.Email

@@ -7,6 +7,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 )
@@ -347,7 +348,37 @@ func (s *UsageService) ListWithFilters(ctx context.Context, params pagination.Pa
 	if err != nil {
 		return nil, nil, fmt.Errorf("list usage logs with filters: %w", err)
 	}
+	s.attachRequestMetadata(ctx, logs)
 	return logs, result, nil
+}
+
+func (s *UsageService) attachRequestMetadata(ctx context.Context, logs []UsageLog) {
+	if s == nil || len(logs) == 0 || s.usageRepo == nil {
+		return
+	}
+	reader, ok := s.usageRepo.(UsageRequestMetadataReader)
+	if !ok {
+		return
+	}
+	ids := make([]int64, 0, len(logs))
+	for i := range logs {
+		if logs[i].ID > 0 {
+			ids = append(ids, logs[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	metaMap, err := reader.GetRequestMetadataByUsageLogIDs(ctx, ids)
+	if err != nil {
+		logger.LegacyPrintf("service.usage", "batch load usage request metadata failed: count=%d err=%v", len(ids), err)
+		return
+	}
+	for i := range logs {
+		if meta, exists := metaMap[logs[i].ID]; exists && meta != nil {
+			logs[i].RequestMetadata = meta
+		}
+	}
 }
 
 // GetGlobalStats returns global usage stats for a time range.

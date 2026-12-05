@@ -66,6 +66,21 @@ const messages: Record<string, string> = {
 	'usage.upstreamResponseModel': 'Upstream response',
 	'usage.modelVariant': 'Possible version variant',
 	'usage.modelMismatch': 'Different model',
+	'usage.compactBadge': 'Compact',
+	'usage.compactTooltipMode': 'Compact mode: {mode}',
+	'usage.compactTooltipSession': 'Session: {session}',
+	'usage.compactTooltipBytes': 'Context: {before} → {after}',
+	'usage.tokenShort.in': 'In',
+	'usage.tokenShort.out': 'Out',
+	'usage.tokenShort.cacheRead': 'Read',
+	'usage.tokenShort.cacheWrite': 'Write',
+	'usage.summary.filteredTotal': 'Filtered Total',
+	'usage.summary.pageSubtotal': 'Page Subtotal',
+	'usage.summary.records': '{count} records',
+	'usage.summary.requests': 'Requests',
+	'usage.summary.tokens': 'Total Tokens',
+	'usage.summary.actualCost': 'Actual Cost',
+	'usage.summary.accountCost': 'Account Cost',
 }
 
 vi.mock('vue-i18n', async () => {
@@ -73,7 +88,11 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => messages[key] ?? key,
+      t: (key: string, params?: Record<string, unknown>) => {
+        const template = messages[key] ?? key
+        if (!params) return template
+        return template.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ''))
+      },
     }),
   }
 })
@@ -711,5 +730,222 @@ describe('admin UsageTable account cell', () => {
     expect(wrapper.find('button').exists()).toBe(false)
     expect(wrapper.text()).toContain('-')
     expect(wrapper.emitted('accountClick')).toBeUndefined()
+  })
+})
+
+describe('admin UsageTable compact badge, token labels, and summary bar', () => {
+  it('renders compact badge for metadata.is_compact and /compact endpoint fallback', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            id: 1,
+            request_id: 'req-compact-meta',
+            model: 'gpt-5.4',
+            billing_mode: 'token',
+            image_count: 0,
+            request_metadata: {
+              usage_log_id: 1,
+              is_compact: true,
+              compact_mode: 'responses_compact',
+              compact_session_key: 'sess-compact-1',
+              pre_compact_context_bytes: 80 * 1024,
+              post_compact_context_bytes: 16 * 1024,
+              message_count: 10,
+              system_chars: 1200,
+              tools_count: 3,
+              tools_chars: 1500,
+              request_body_bytes: 90 * 1024,
+              created_at: '2026-12-03T00:00:00Z',
+            },
+          },
+          {
+            ...baseImageRow,
+            id: 2,
+            request_id: 'req-compact-endpoint',
+            model: 'gpt-5.4',
+            billing_mode: 'token',
+            image_count: 0,
+            inbound_endpoint: '/v1/responses/compact',
+            request_metadata: null,
+          },
+          {
+            ...baseImageRow,
+            id: 3,
+            request_id: 'req-normal',
+            model: 'gpt-5.4',
+            billing_mode: 'token',
+            image_count: 0,
+            inbound_endpoint: '/v1/responses',
+            request_metadata: null,
+          },
+        ] as any,
+        loading: false,
+        columns: [{ key: 'model', label: 'Model' }],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    const badges = wrapper.findAll('[data-testid="compact-badge"]')
+    expect(badges).toHaveLength(2)
+    expect(badges[0].text()).toBe('Compact')
+    expect(badges[0].attributes('title')).toContain('responses_compact')
+    expect(badges[0].attributes('title')).toContain('sess-compact-1')
+    expect(badges[0].attributes('title')).toContain('80.0 KB → 16.0 KB')
+    expect(badges[1].text()).toBe('Compact')
+  })
+
+  it('displays explicit short labels for input, output, cache read, and cache write tokens', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            id: 10,
+            request_id: 'req-tokens-1',
+            billing_mode: 'token',
+            image_count: 0,
+            input_tokens: 1500,
+            output_tokens: 420,
+            cache_read_tokens: 6000,
+            cache_creation_tokens: 800,
+          },
+        ] as any,
+        loading: false,
+        columns: [{ key: 'tokens', label: 'Tokens' }],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    expect(wrapper.get('[data-testid="token-label-in"]').text()).toBe('In')
+    expect(wrapper.get('[data-testid="token-label-out"]').text()).toBe('Out')
+    expect(wrapper.get('[data-testid="token-label-cache-read"]').text()).toBe('Read')
+    expect(wrapper.get('[data-testid="token-label-cache-write"]').text()).toBe('Write')
+  })
+
+  it('renders filtered totals and page subtotals in summary bar and handles empty data gracefully', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            id: 1,
+            request_id: 'r1',
+            billing_mode: 'token',
+            image_count: 0,
+            input_tokens: 1000,
+            output_tokens: 200,
+            cache_read_tokens: 3000,
+            cache_creation_tokens: 500,
+            total_cost: 0.1,
+            actual_cost: 0.2,
+            account_rate_multiplier: 1.5,
+          },
+          {
+            ...baseImageRow,
+            id: 2,
+            request_id: 'r2',
+            billing_mode: 'token',
+            image_count: 0,
+            input_tokens: 500,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 200,
+            total_cost: 0.05,
+            actual_cost: 0.05,
+            account_rate_multiplier: 1,
+          },
+        ] as any,
+        summary: {
+          total_requests: 120,
+          total_input_tokens: 100000,
+          total_output_tokens: 20000,
+          total_cache_tokens: 50000,
+          total_cache_creation_tokens: 10000,
+          total_cache_read_tokens: 40000,
+          total_tokens: 170000,
+          total_cost: 10.5,
+          total_actual_cost: 12.3456,
+          total_account_cost: 8.7654,
+          average_duration_ms: 900,
+        },
+        loading: false,
+        columns: [],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    const filteredText = wrapper.get('[data-test="usage-summary-filtered"]').text()
+    expect(filteredText).toContain('Filtered Total')
+    expect(filteredText).toContain('120')
+    expect(filteredText).toContain('170,000')
+    expect(filteredText).toContain('$12.3456')
+    expect(filteredText).toContain('$8.7654')
+
+    const pageText = wrapper.get('[data-test="usage-summary-page"]').text()
+    expect(pageText).toContain('Page Subtotal')
+    expect(pageText).toContain('2 records')
+    expect(pageText).toContain('1,500') // input
+    expect(pageText).toContain('300') // output
+    expect(pageText).toContain('3,000') // cache read
+    expect(pageText).toContain('700') // cache write
+    expect(pageText).toContain('5,500') // total tokens
+    expect(pageText).toContain('$0.2500') // actual cost
+    expect(pageText).toContain('$0.2000') // account cost: 0.1*1.5 + 0.05*1
+
+    // Empty data with zero summary renders zero values without error
+    const emptyWrapper = mount(UsageTable, {
+      props: {
+        data: [],
+        summary: {
+          total_requests: 0,
+          total_input_tokens: 0,
+          total_output_tokens: 0,
+          total_cache_tokens: 0,
+          total_cache_creation_tokens: 0,
+          total_cache_read_tokens: 0,
+          total_tokens: 0,
+          total_cost: 0,
+          total_actual_cost: 0,
+          total_account_cost: 0,
+          average_duration_ms: 0,
+        },
+        loading: false,
+        columns: [],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    expect(emptyWrapper.get('[data-test="usage-summary-filtered"]').text()).toContain('$0.0000')
+    expect(emptyWrapper.find('[data-test="usage-summary-page"]').exists()).toBe(false)
   })
 })
