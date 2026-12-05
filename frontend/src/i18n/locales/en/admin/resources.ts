@@ -284,6 +284,11 @@ export default {
       ipAddress: 'IP',
       clickToFilterByUser: 'Click to drill down into usage for this user',
       clickToFilterByAccount: 'Click to drill down into usage for this account',
+      exactPinWithBoth: 'Pinned to request #{id} ({requestId})',
+      exactPinWithId: 'Pinned to request #{id}',
+      exactPinWithRequestId: 'Pinned to request {requestId}',
+      viewAllAccountRecords: 'View all records for this account',
+      viewAllRecords: 'View all records',
       failedToLoadUser: 'Failed to load user info',
       userDeletedBadge: 'Deleted',
       errorSummary: {

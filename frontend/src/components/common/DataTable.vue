@@ -48,10 +48,13 @@
       <div
         v-for="(row, index) in sortedData"
         :key="resolveRowKey(row, index)"
+        :data-row-id="resolveRowKey(row, index)"
+        :data-highlighted="isRowHighlighted(row, index) ? 'true' : undefined"
         class="rounded-lg border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900"
         :class="{
           'cursor-pointer': clickableRows,
-          'border-primary-300 bg-primary-50/40 dark:border-primary-700 dark:bg-primary-900/10': selectable && isRowSelected(row, index)
+          'border-primary-300 bg-primary-50/40 dark:border-primary-700 dark:bg-primary-900/10': selectable && isRowSelected(row, index),
+          'border-primary-400 bg-primary-50/80 ring-1 ring-primary-300 dark:border-primary-500 dark:bg-primary-900/25 dark:ring-primary-500/40': isRowHighlighted(row, index)
         }"
         @click="clickableRows && emit('rowClick', row)"
       >
@@ -219,11 +222,13 @@
           <tr
             :data-row-id="resolveRowKey(item.row, item.index)"
             :data-index="item.index"
+            :data-highlighted="isRowHighlighted(item.row, item.index) ? 'true' : undefined"
             :ref="item.measure ? measureElement : undefined"
             class="hover:bg-gray-50 dark:hover:bg-dark-800"
             :class="{
               'cursor-pointer': clickableRows,
-              'bg-primary-50/40 dark:bg-primary-900/10': selectable && isRowSelected(item.row, item.index)
+              'bg-primary-50/40 dark:bg-primary-900/10': selectable && isRowSelected(item.row, item.index),
+              'bg-primary-50/90 ring-1 ring-inset ring-primary-300/80 dark:bg-primary-900/25 dark:ring-primary-500/40': isRowHighlighted(item.row, item.index)
             }"
             @click="clickableRows && emit('rowClick', item.row)"
           >
@@ -494,6 +499,8 @@ interface Props {
   selectionLabel?: string | ((row: any) => string)
   /** Row keys whose #expanded-row slot is rendered inline below the row. */
   expandedRowKeys?: Array<string | number>
+  /** Optional row key to visually highlight (e.g. deep-linked target record). */
+  highlightRowKey?: string | number | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -671,6 +678,8 @@ const resolveStableRowKey = (row: any): string | number | undefined => {
 const resolveRowKey = (row: any, index: number) => resolveStableRowKey(row) ?? index
 const expandedKeySet = computed(() => new Set(props.expandedRowKeys ?? []))
 const isRowExpanded = (row: any, index: number) => expandedKeySet.value.has(resolveRowKey(row, index))
+const isRowHighlighted = (row: any, index: number) =>
+  props.highlightRowKey != null && resolveRowKey(row, index) === props.highlightRowKey
 
 const dataColumns = computed(() => props.columns.filter((column) => column.key !== 'actions'))
 const columnsSignature = computed(() =>

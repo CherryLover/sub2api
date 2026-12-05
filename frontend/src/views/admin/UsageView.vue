@@ -122,6 +122,21 @@
 
         <div v-show="activeTab === 'usage'" class="overflow-hidden rounded-b-2xl">
           <div
+            v-if="hasExactRequestPin"
+            class="flex flex-wrap items-center justify-between gap-2 border-b border-primary-200 bg-primary-50/80 px-4 py-2.5 text-xs text-primary-800 dark:border-primary-500/30 dark:bg-primary-900/20 dark:text-primary-200"
+            data-testid="exact-request-pin-banner"
+          >
+            <span class="font-medium">{{ exactRequestPinLabel }}</span>
+            <button
+              type="button"
+              class="inline-flex items-center rounded-md border border-primary-300 bg-white px-2.5 py-1 text-xs font-medium text-primary-700 transition-colors hover:bg-primary-50 dark:border-primary-500/40 dark:bg-dark-800 dark:text-primary-300 dark:hover:bg-primary-900/30"
+              data-testid="clear-exact-request-pin"
+              @click="clearExactRequestPin"
+            >
+              {{ filters.account_id ? t('admin.usage.viewAllAccountRecords') : t('admin.usage.viewAllRecords') }}
+            </button>
+          </div>
+          <div
             class="flex flex-wrap items-center gap-2 border-b border-gray-100 px-4 py-2.5 dark:border-dark-700/50"
             data-test="routing-method-filter"
           >
@@ -146,6 +161,8 @@
             :data="usageLogs"
             :loading="loading"
             :columns="visibleColumns"
+            :summary="usageStats"
+            :highlight-row-id="highlightedUsageLogId"
             :server-side-sort="true"
             :default-sort-key="'created_at'"
             :default-sort-order="'desc'"
@@ -228,7 +245,8 @@
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import type { LocationQuery } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort } from '@/utils/format'
@@ -256,6 +274,7 @@ type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 const route = useRoute()
+const router = useRouter()
 const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
 const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
@@ -292,9 +311,13 @@ const breakdownFilters = computed(() => {
   return f
 })
 
-const modelNameOptions = computed(() =>
-  Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
-)
+const modelNameOptions = computed(() => {
+  const names = new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))
+  if (filters.value.model) {
+    names.add(filters.value.model)
+  }
+  return Array.from(names).sort()
+})
 
 // 余额历史入口已随支付体系移除；点击用户改为下钻筛选该用户的用量明细。
 const handleUserClick = async (userId: number) => {
@@ -389,6 +412,46 @@ const getNumericQueryValue = (value: string | null | Array<string | null> | unde
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+const ROUTE_FILTER_QUERY_KEYS = [
+  'start_date',
+  'end_date',
+  'user_id',
+  'api_key_id',
+  'account_id',
+  'model',
+  'usage_log_id',
+  'request_id',
+  'tab',
+] as const
+
+const buildRouteQuerySignature = (query: LocationQuery | Record<string, any>): string => JSON.stringify({
+  start_date: getSingleQueryValue(query.start_date) ?? '',
+  end_date: getSingleQueryValue(query.end_date) ?? '',
+  user_id: getSingleQueryValue(query.user_id) ?? '',
+  api_key_id: getSingleQueryValue(query.api_key_id) ?? '',
+  account_id: getSingleQueryValue(query.account_id) ?? '',
+  model: getSingleQueryValue(query.model) ?? '',
+  usage_log_id: getSingleQueryValue(query.usage_log_id) ?? '',
+  request_id: getSingleQueryValue(query.request_id)?.trim() ?? '',
+  tab: getSingleQueryValue(query.tab) ?? '',
+})
+
+const lastAppliedQuerySignature = ref<string>('')
+
+const syncRouteQueryWithoutReload = (keysToRemove: readonly string[]) => {
+  const nextQuery: Record<string, any> = { ...route.query }
+  let changed = false
+  for (const key of keysToRemove) {
+    if (key in nextQuery) {
+      delete nextQuery[key]
+      changed = true
+    }
+  }
+  if (!changed) return
+  lastAppliedQuerySignature.value = buildRouteQuerySignature(nextQuery)
+  void router?.replace({ query: nextQuery })
+}
+
 const applyRouteQueryFilters = () => {
   const queryStartDate = getSingleQueryValue(route.query.start_date)
   const queryEndDate = getSingleQueryValue(route.query.end_date)
@@ -397,7 +460,13 @@ const applyRouteQueryFilters = () => {
   const queryApiKeyId = getNumericQueryValue(route.query.api_key_id)
   // 账号页「查看用量」以 ?account_id=<id> 跳过来，直接落到账号筛选
   const queryAccountId = getNumericQueryValue(route.query.account_id)
+  const queryModel = getSingleQueryValue(route.query.model)
+  const rawUsageLogId = getNumericQueryValue(route.query.usage_log_id)
+  const queryUsageLogId = rawUsageLogId != null && rawUsageLogId > 0 ? Math.trunc(rawUsageLogId) : undefined
+  const queryRequestId = getSingleQueryValue(route.query.request_id)?.trim() || undefined
+  const queryTab = getSingleQueryValue(route.query.tab)
 
+  activeTab.value = queryTab === 'errors' ? 'errors' : 'usage'
   if (queryStartDate) {
     startDate.value = queryStartDate
   }
@@ -410,10 +479,68 @@ const applyRouteQueryFilters = () => {
     user_id: queryUserId,
     api_key_id: queryApiKeyId,
     account_id: queryAccountId,
+    model: queryModel,
+    usage_log_id: queryUsageLogId,
+    request_id: queryRequestId,
     start_date: startDate.value,
     end_date: endDate.value
   }
   granularity.value = getGranularityForRange(startDate.value, endDate.value)
+  lastAppliedQuerySignature.value = buildRouteQuerySignature(route.query)
+}
+
+const syncRouteFilterLabels = () => {
+  if (filters.value.user_id) {
+    void loadRouteUserFilterLabel()
+  } else {
+    usageFiltersRef.value?.setUserKeyword?.('')
+  }
+  if (filters.value.api_key_id) {
+    void loadRouteApiKeyFilterLabel()
+  } else {
+    usageFiltersRef.value?.setApiKeyKeyword?.('')
+  }
+  if (filters.value.account_id) {
+    void loadRouteAccountFilterLabel()
+  } else {
+    usageFiltersRef.value?.setAccountKeyword?.('')
+  }
+}
+
+const hasExactRequestPin = computed(() => Boolean(filters.value.usage_log_id || filters.value.request_id))
+
+const exactRequestPinLabel = computed(() => {
+  const id = filters.value.usage_log_id
+  const requestId = filters.value.request_id
+  if (id && requestId) {
+    return t('admin.usage.exactPinWithBoth', { id, requestId })
+  }
+  if (id) {
+    return t('admin.usage.exactPinWithId', { id })
+  }
+  if (requestId) {
+    return t('admin.usage.exactPinWithRequestId', { requestId })
+  }
+  return ''
+})
+
+const highlightedUsageLogId = computed<number | null>(() => {
+  if (filters.value.usage_log_id) return filters.value.usage_log_id
+  if (filters.value.request_id) {
+    const matched = usageLogs.value.find((row) => row.request_id === filters.value.request_id)
+    return matched ? matched.id : null
+  }
+  return null
+})
+
+const clearExactRequestPin = () => {
+  filters.value = {
+    ...filters.value,
+    usage_log_id: undefined,
+    request_id: undefined,
+  }
+  syncRouteQueryWithoutReload(['usage_log_id', 'request_id'])
+  applyFilters()
 }
 
 // 路由带来的 api_key_id 只是个数字，回显时尽量换成密钥名；查不到就显示 #id
@@ -668,6 +795,7 @@ const resetFilters = () => {
   filters.value = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, billing_type: null, billing_mode: undefined }
   routingMethod.value = null
   granularity.value = getGranularityForRange(startDate.value, endDate.value)
+  syncRouteQueryWithoutReload(ROUTE_FILTER_QUERY_KEYS)
   applyFilters()
 }
 const handlePageChange = (p: number) => { pagination.page = p; loadLogs() }
@@ -1041,6 +1169,10 @@ onMounted(() => {
   loadLogs()
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
+  if (activeTab.value === 'errors') {
+    loadAdminErrors()
+    loadAdminErrorSummary()
+  }
   window.setTimeout(() => {
     void loadChartData()
   }, 120)
@@ -1059,6 +1191,18 @@ onUnmounted(() => {
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)
 })
+
+watch(
+  () => buildRouteQuerySignature(route.query),
+  (nextSignature) => {
+    if (!lastAppliedQuerySignature.value || nextSignature === lastAppliedQuerySignature.value) {
+      return
+    }
+    applyRouteQueryFilters()
+    syncRouteFilterLabels()
+    applyFilters()
+  }
+)
 
 defineExpose({ requestedModelStats, refreshData })
 </script>

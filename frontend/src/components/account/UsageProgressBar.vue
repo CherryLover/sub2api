@@ -1,5 +1,12 @@
 <template>
-  <div>
+  <div
+    ref="triggerRef"
+    class="cursor-default"
+    @mouseenter="showTooltip"
+    @mouseleave="hideTooltip"
+    @focusin="showTooltip"
+    @focusout="hideTooltip"
+  >
     <!-- Window stats row (above progress bar) -->
     <div
       v-if="windowStats && (windowStats.requests > 0 || windowStats.tokens > 0)"
@@ -52,11 +59,136 @@
         {{ formatResetTime }}
       </span>
     </div>
+
+    <!-- Hover Tooltip (Teleport to body to avoid table overflow clipping) -->
+    <Teleport to="body">
+      <div
+        v-if="tooltipVisible"
+        data-testid="usage-progress-tooltip"
+        role="tooltip"
+        class="pointer-events-none fixed z-[9999] w-64 rounded-lg border border-gray-200 bg-white p-3 text-xs text-gray-700 shadow-xl dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200"
+        :style="tooltipStyle"
+      >
+        <!-- Header: Window label + utilization -->
+        <div class="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-1.5 dark:border-dark-700">
+          <div class="flex items-center gap-1.5">
+            <span :class="['rounded px-1.5 py-0.5 text-[10px] font-semibold', labelClass]">
+              {{ label }}
+            </span>
+            <span class="font-medium text-gray-900 dark:text-white">
+              {{ remainingCapacity ? t('usage.remainingCapacityLabel') : t('usage.utilization') }}
+            </span>
+          </div>
+          <span :class="['font-semibold tabular-nums', textClass]">
+            {{ displayPercent }}
+          </span>
+        </div>
+
+        <div class="space-y-1.5 text-[11px]">
+          <!-- Reset time -->
+          <div v-if="shouldShowResetTime" class="flex items-center justify-between gap-2">
+            <span class="text-gray-500 dark:text-gray-400">{{ t('usage.resetsAt') }}</span>
+            <span class="text-right font-medium tabular-nums text-gray-900 dark:text-gray-100">
+              {{ formatResetTime }}
+              <span v-if="formattedResetsAtExact" class="ml-1 text-[10px] font-normal text-gray-400 dark:text-gray-500">
+                ({{ formattedResetsAtExact }})
+              </span>
+            </span>
+          </div>
+
+          <!-- Window time range -->
+          <div v-if="formattedWindowRange" class="flex items-center justify-between gap-2">
+            <span class="shrink-0 text-gray-500 dark:text-gray-400">{{ t('usage.windowRange') }}</span>
+            <span class="text-right font-medium tabular-nums text-gray-900 dark:text-gray-100">
+              {{ formattedWindowRange }}
+            </span>
+          </div>
+
+          <!-- Detailed WindowStats (shown even when requests === 0) -->
+          <template v-if="windowStats">
+            <div class="my-1 border-t border-gray-100 pt-1.5 dark:border-dark-700">
+              <!-- Exact requests -->
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-gray-500 dark:text-gray-400">{{ t('usage.windowRequests') }}</span>
+                <span
+                  data-testid="usage-tooltip-requests"
+                  class="font-semibold tabular-nums text-gray-900 dark:text-white"
+                >
+                  {{ windowStats.requests.toLocaleString() }}
+                </span>
+              </div>
+
+              <!-- Total tokens -->
+              <div class="mt-1 flex items-center justify-between gap-2">
+                <span class="text-gray-500 dark:text-gray-400">{{ t('usage.totalTokens') }}</span>
+                <span
+                  data-testid="usage-tooltip-tokens"
+                  class="font-medium tabular-nums text-gray-900 dark:text-gray-100"
+                >
+                  {{ windowStats.tokens.toLocaleString() }}
+                </span>
+              </div>
+
+              <!-- Token breakdown (shown when any breakdown field has value) -->
+              <div
+                v-if="hasTokenBreakdown"
+                data-testid="usage-tooltip-token-breakdown"
+                class="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 rounded bg-gray-50 px-2 py-1.5 text-[10px] dark:bg-dark-700/70"
+              >
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-gray-500 dark:text-gray-400">{{ t('usage.inputTokensShort') }}</span>
+                  <span class="font-medium tabular-nums text-gray-800 dark:text-gray-200">
+                    {{ formatBreakdownToken(windowStats.input_tokens) }}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-gray-500 dark:text-gray-400">{{ t('usage.outputTokensShort') }}</span>
+                  <span class="font-medium tabular-nums text-gray-800 dark:text-gray-200">
+                    {{ formatBreakdownToken(windowStats.output_tokens) }}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-gray-500 dark:text-gray-400">{{ t('usage.cacheReadShort') }}</span>
+                  <span class="font-medium tabular-nums text-gray-800 dark:text-gray-200">
+                    {{ formatBreakdownToken(windowStats.cache_read_tokens) }}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-gray-500 dark:text-gray-400">{{ t('usage.cacheCreationShort') }}</span>
+                  <span class="font-medium tabular-nums text-gray-800 dark:text-gray-200">
+                    {{ formatBreakdownToken(windowStats.cache_creation_tokens) }}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Costs -->
+            <div class="border-t border-gray-100 pt-1.5 dark:border-dark-700 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-gray-500 dark:text-gray-400">{{ t('usage.accountBilled') }}</span>
+                <span class="font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                  ${{ formatDetailedCost(windowStats.cost) }}
+                </span>
+              </div>
+              <div
+                v-if="windowStats.user_cost != null"
+                class="flex items-center justify-between gap-2"
+              >
+                <span class="text-gray-500 dark:text-gray-400">{{ t('usage.userBilled') }}</span>
+                <span class="font-medium tabular-nums text-gray-900 dark:text-gray-100">
+                  ${{ formatDetailedCost(windowStats.user_cost) }}
+                </span>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { WindowStats } from '@/types'
@@ -73,6 +205,70 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+
+const triggerRef = ref<HTMLElement | null>(null)
+const tooltipVisible = ref(false)
+const tooltipPosition = ref<{ top?: string; bottom?: string; left: string }>({
+  top: '0px',
+  left: '0px'
+})
+
+const TOOLTIP_WIDTH = 256
+const TOOLTIP_ESTIMATED_HEIGHT = 220
+
+const updateTooltipPosition = () => {
+  if (!triggerRef.value) return
+  const rect = triggerRef.value.getBoundingClientRect()
+  const viewportWidth = window.innerWidth || 1024
+  const viewportHeight = window.innerHeight || 768
+
+  let left = rect.left
+  if (left + TOOLTIP_WIDTH > viewportWidth - 8) {
+    left = Math.max(8, viewportWidth - TOOLTIP_WIDTH - 8)
+  }
+  if (left < 8) left = 8
+
+  const spaceBelow = viewportHeight - rect.bottom
+  const spaceAbove = rect.top
+
+  if (spaceBelow < TOOLTIP_ESTIMATED_HEIGHT && spaceAbove > spaceBelow) {
+    tooltipPosition.value = {
+      bottom: `${Math.max(8, viewportHeight - rect.top + 6)}px`,
+      left: `${left}px`
+    }
+  } else {
+    tooltipPosition.value = {
+      top: `${Math.max(8, rect.bottom + 6)}px`,
+      left: `${left}px`
+    }
+  }
+}
+
+const handleViewportChange = () => {
+  if (tooltipVisible.value) {
+    tooltipVisible.value = false
+  }
+}
+
+const showTooltip = () => {
+  updateTooltipPosition()
+  tooltipVisible.value = true
+  window.addEventListener('scroll', handleViewportChange, true)
+  window.addEventListener('resize', handleViewportChange)
+}
+
+const hideTooltip = () => {
+  tooltipVisible.value = false
+  window.removeEventListener('scroll', handleViewportChange, true)
+  window.removeEventListener('resize', handleViewportChange)
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', handleViewportChange, true)
+  window.removeEventListener('resize', handleViewportChange)
+})
+
+const tooltipStyle = computed(() => tooltipPosition.value)
 
 // Reactive clock for countdown — only runs when a reset time is shown,
 // to avoid creating many idle timers across large account lists.
@@ -217,5 +413,53 @@ const formatUserCost = computed(() => {
   if (!props.windowStats || props.windowStats.user_cost == null) return '0.00'
   return props.windowStats.user_cost.toFixed(2)
 })
+
+const formatShortDateTime = (iso?: string | null): string => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hours = String(d.getHours()).padStart(2, '0')
+  const mins = String(d.getMinutes()).padStart(2, '0')
+  return `${month}-${day} ${hours}:${mins}`
+}
+
+const formattedResetsAtExact = computed(() => {
+  if (!props.resetsAt) return ''
+  return formatShortDateTime(props.resetsAt)
+})
+
+const formattedWindowRange = computed(() => {
+  const start = formatShortDateTime(props.windowStats?.window_start)
+  const end = formatShortDateTime(props.windowStats?.window_end)
+  if (start && end) return `${start} ~ ${end}`
+  if (start) return `${start} ~`
+  if (end) return `~ ${end}`
+  return ''
+})
+
+const hasTokenBreakdown = computed(() => {
+  const ws = props.windowStats
+  if (!ws) return false
+  return (
+    (ws.input_tokens ?? 0) > 0 ||
+    (ws.output_tokens ?? 0) > 0 ||
+    (ws.cache_read_tokens ?? 0) > 0 ||
+    (ws.cache_creation_tokens ?? 0) > 0
+  )
+})
+
+const formatBreakdownToken = (value?: number): string => {
+  if (!value) return '0'
+  return formatCompactNumber(value)
+}
+
+const formatDetailedCost = (value: number): string => {
+  if (!Number.isFinite(value)) return '0.00'
+  if (value >= 1) return value.toFixed(2)
+  if (value >= 0.01) return value.toFixed(3)
+  return value.toFixed(4)
+}
 
 </script>

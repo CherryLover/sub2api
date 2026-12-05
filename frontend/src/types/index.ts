@@ -1139,9 +1139,15 @@ export interface ClearAccountRuntimeBlocksResponse {
 export interface WindowStats {
   requests: number
   tokens: number
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_tokens?: number
   cost: number // Account cost (account multiplier)
   standard_cost?: number
   user_cost?: number
+  window_start?: string | null
+  window_end?: string | null
 }
 
 export interface UsageProgress {
@@ -1558,6 +1564,7 @@ export interface UsageLog {
   // User-Agent
   user_agent: string | null
   ip_address?: string | null
+  session_id?: string | null
 
   // Cache TTL Override
   cache_ttl_overridden: boolean
@@ -1637,9 +1644,30 @@ export interface RoutingInfo {
   attempts?: RoutingAttempt[] | null
 }
 
+/** 请求结构化元信息与压缩请求摘要（独立表 usage_request_metadata，近 7 天保留） */
+export interface UsageRequestMetadata {
+  usage_log_id: number
+  request_id?: string
+  is_compact: boolean
+  compact_mode?: string
+  compact_session_key?: string
+  pre_compact_context_bytes: number
+  post_compact_context_bytes: number
+  message_count: number
+  system_chars: number
+  tools_count: number
+  tools_chars: number
+  request_body_bytes: number
+  prompt_preview?: string
+  created_at: string
+}
+
 export interface AdminUsageLog extends UsageLog {
   // 选号信息；旧数据或未记录时为 null
   routing_info?: RoutingInfo | null
+
+  // 请求结构化元信息与压缩请求摘要（仅管理员接口返回，超过 7 天或历史记录为 null）
+  request_metadata?: UsageRequestMetadata | null
 
   upstream_model?: string | null
   upstream_response_model?: string | null
@@ -1751,6 +1779,7 @@ export interface UsageStatsResponse {
   total_tokens: number
   total_cost: number // 标准计费
   total_actual_cost: number // 实际扣除
+  total_account_cost?: number // 账号成本
   average_duration_ms: number
   models?: Record<string, number>
   endpoints?: EndpointStat[]
@@ -2024,12 +2053,50 @@ export interface AccountUsageSummary {
   } | null
 }
 
+export interface AccountWindowSummary {
+  key: string
+  label?: string
+  active: boolean
+  window_start?: string | null
+  window_end?: string | null
+  resets_at?: string | null
+  remaining_seconds?: number
+  utilization?: number | null
+  requests: number
+  tokens: number
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_tokens?: number
+  cost: number
+  user_cost: number
+  standard_cost: number
+}
+
+export interface AccountAllTimeStats {
+  total_requests: number
+  total_tokens: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_creation_tokens: number
+  total_cost: number
+  total_user_cost: number
+  total_standard_cost: number
+  actual_days_used: number
+  first_used_at?: string | null
+  last_used_at?: string | null
+  account_created_at?: string | null
+}
+
 export interface AccountUsageStatsResponse {
   history: AccountUsageHistory[]
   summary: AccountUsageSummary
   models: ModelStat[]
   endpoints: EndpointStat[]
   upstream_endpoints: EndpointStat[]
+  windows?: AccountWindowSummary[]
+  all_time?: AccountAllTimeStats | null
 }
 
 // ==================== User Attribute Types ====================

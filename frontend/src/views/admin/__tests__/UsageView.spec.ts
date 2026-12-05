@@ -1,10 +1,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, ref } from 'vue'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, reactive, ref } from 'vue'
+
+enableAutoUnmount(afterEach)
 
 import UsageView from '../UsageView.vue'
 
-const { list, exportList, getStats, getSnapshotV2, getById, accountGetById, getModelStats, listErrorLogs, getErrorLogsSummary, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite, showError } = vi.hoisted(() => {
+const { list, exportList, getStats, getSnapshotV2, getById, accountGetById, getModelStats, listErrorLogs, getErrorLogsSummary, routerReplace, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite, showError } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -21,7 +23,7 @@ const { list, exportList, getStats, getSnapshotV2, getById, accountGetById, getM
     getModelStats: vi.fn(),
     listErrorLogs: vi.fn(),
     getErrorLogsSummary: vi.fn(),
-    routeQuery: {} as Record<string, string>,
+    routerReplace: vi.fn(),
 		aoaToSheet: vi.fn(() => ({})),
 		sheetAddAoa: vi.fn(),
 		saveAs: vi.fn(),
@@ -29,6 +31,8 @@ const { list, exportList, getStats, getSnapshotV2, getById, accountGetById, getM
     showError: vi.fn(),
   }
 })
+
+const routeQuery = reactive<Record<string, string>>({})
 
 const messages: Record<string, string> = {
   'admin.dashboard.timeRange': 'Time Range',
@@ -118,20 +122,35 @@ vi.mock('vue-i18n', async () => {
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({
-    query: routeQuery
-  })
+    get query() {
+      return routeQuery
+    },
+  }),
+  useRouter: () => ({
+    replace: routerReplace,
+  }),
 }))
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const UsageFiltersStub = defineComponent({
-  emits: ['change'],
+  props: {
+    modelOptions: {
+      type: Array as () => string[],
+      default: () => [],
+    },
+  },
+  emits: ['change', 'reset'],
   setup(_, { expose }) {
     const userKeyword = ref('')
+    const apiKeyKeyword = ref('')
     const accountKeyword = ref('')
     let userSearchRevision = 0
     const setUserKeyword = (email: string) => {
       userSearchRevision += 1
       userKeyword.value = email
+    }
+    const setApiKeyKeyword = (label: string) => {
+      apiKeyKeyword.value = label
     }
     const setAccountKeyword = (label: string) => {
       accountKeyword.value = label
@@ -139,17 +158,18 @@ const UsageFiltersStub = defineComponent({
     expose({
       getUserSearchRevision: () => userSearchRevision,
       setUserKeyword,
+      setApiKeyKeyword,
       setAccountKeyword,
       simulateUserInput: setUserKeyword,
     })
-    return { userKeyword, accountKeyword }
+    return { userKeyword, apiKeyKeyword, accountKeyword }
   },
-  template: '<div><span data-test="user-filter-label">{{ userKeyword }}</span><span data-test="account-filter-label">{{ accountKeyword }}</span><button class="apply-filters" @click="$emit(\'change\')">apply</button><slot name="after-reset" /></div>',
+  template: '<div><span data-test="user-filter-label">{{ userKeyword }}</span><span data-test="api-key-filter-label">{{ apiKeyKeyword }}</span><span data-test="account-filter-label">{{ accountKeyword }}</span><span data-test="model-options">{{ modelOptions.join(",") }}</span><button class="apply-filters" @click="$emit(\'change\')">apply</button><button class="reset-filters" @click="$emit(\'reset\')">reset</button><slot name="after-reset" /></div>',
 })
 const UsageTableStub = {
-  props: ['columns'],
+  props: ['columns', 'highlightRowId', 'summary'],
   emits: ['userClick', 'accountClick'],
-  template: '<div data-test="usage-table"><button class="user-click" @click="$emit(\'userClick\', 2)">user</button><button class="account-click" @click="$emit(\'accountClick\', 7, \'acc-seven\')">account</button></div>',
+  template: '<div data-test="usage-table" :data-highlight-row-id="highlightRowId ?? \'\'" :data-summary-total-tokens="summary?.total_tokens ?? \'\'"><button class="user-click" @click="$emit(\'userClick\', 2)">user</button><button class="account-click" @click="$emit(\'accountClick\', 7, \'acc-seven\')">account</button></div>',
 }
 const UserTokenRankingStub = {
   emits: ['select-user'],
@@ -989,5 +1009,217 @@ describe('admin UsageView routing visibility', () => {
     await wrapper.get('button[title="admin.users.columnSettings"]').trigger('click')
     const labels = wrapper.findAll('button').map((b) => b.text())
     expect(labels).toEqual(expect.arrayContaining(['admin.routing.errorColumns.reason', 'admin.routing.errorColumns.candidates']))
+  })
+})
+
+describe('admin UsageView exact request deep-link & tab query', () => {
+  const stubs = () => ({
+    AppLayout: AppLayoutStub,
+    UsageStatsCards: true,
+    DateRangePicker: true,
+    Select: true,
+    ModelDistributionChart: true,
+    GroupDistributionChart: true,
+    EndpointDistributionChart: true,
+    TokenUsageTrend: true,
+    UsageFilters: UsageFiltersStub,
+    UsageTable: UsageTableStub,
+    Pagination: true,
+    UsageExportProgress: true,
+    UsageCleanupDialog: true,
+    ErrorKindSummary: ErrorKindSummaryStub,
+    OpsErrorLogTable: true,
+    UserTokenRanking: UserTokenRankingStub,
+    APIKeyTokenRanking: true,
+    RankingTrendCard: true,
+    RankingShareCard: true,
+    Icon: true,
+  })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    Object.keys(routeQuery).forEach((k) => delete routeQuery[k])
+    routerReplace.mockReset().mockImplementation(({ query }: { query?: Record<string, string> }) => {
+      Object.keys(routeQuery).forEach((k) => delete routeQuery[k])
+      if (query) {
+        Object.assign(routeQuery, query)
+      }
+      return Promise.resolve()
+    })
+    list.mockReset().mockResolvedValue({ items: [], total: 0 })
+    getStats.mockReset().mockResolvedValue({ total_requests: 0 })
+    getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
+    getModelStats.mockReset().mockResolvedValue({ models: [] })
+    accountGetById.mockReset().mockResolvedValue({ id: 2, name: 'acc-two' })
+    listErrorLogs.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
+    getErrorLogsSummary.mockReset().mockResolvedValue({ total: 0, items: [] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('pins to exact usage_log_id/request_id from route query, echoes model option, and clears pin & URL query without duplicate fetch', async () => {
+    routeQuery.account_id = '2'
+    routeQuery.usage_log_id = '4854'
+    routeQuery.request_id = 'req-1'
+    routeQuery.model = 'grok-3-mini'
+    routeQuery.start_date = '2026-09-07'
+    routeQuery.end_date = '2026-09-07'
+
+    const wrapper = mount(UsageView, { global: { stubs: stubs() } })
+    await flushPromises()
+
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account_id: 2,
+        usage_log_id: 4854,
+        request_id: 'req-1',
+        model: 'grok-3-mini',
+        start_date: '2026-09-07',
+        end_date: '2026-09-07',
+      }),
+      expect.anything(),
+    )
+
+    // 无模型统计数据时，modelNameOptions 保底包含深链传入的 model
+    expect(wrapper.get('[data-test="model-options"]').text()).toContain('grok-3-mini')
+
+    const banner = wrapper.get('[data-testid="exact-request-pin-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(wrapper.get('[data-test="usage-table"]').attributes('data-highlight-row-id')).toBe('4854')
+
+    list.mockClear()
+    await wrapper.get('[data-testid="clear-exact-request-pin"]').trigger('click')
+    await flushPromises()
+
+    // 同步通过 router.replace 清理 URL query 中的 usage_log_id/request_id，保留其它筛选
+    expect(routerReplace).toHaveBeenCalledWith({
+      query: {
+        account_id: '2',
+        model: 'grok-3-mini',
+        start_date: '2026-09-07',
+        end_date: '2026-09-07',
+      },
+    })
+    // router.replace 改写 route.query 后不应触发重复加载
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="exact-request-pin-banner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="usage-table"]').attributes('data-highlight-row-id')).toBe('')
+    const lastCallParams = list.mock.calls.at(-1)![0]
+    expect(lastCallParams.usage_log_id).toBeUndefined()
+    expect(lastCallParams.request_id).toBeUndefined()
+    expect(lastCallParams.account_id).toBe(2)
+    expect(lastCallParams.start_date).toBe('2026-09-07')
+    expect(lastCallParams.end_date).toBe('2026-09-07')
+  })
+
+  it('reacts to in-page route.query changes, switches back to usage tab, and clears stale filter labels', async () => {
+    routeQuery.tab = 'errors'
+    routeQuery.account_id = '2'
+    routeQuery.start_date = '2026-09-07'
+    routeQuery.end_date = '2026-09-07'
+    accountGetById.mockImplementation((id: number) => Promise.resolve({ id, name: `acc-${id}` }))
+
+    const wrapper = mount(UsageView, { global: { stubs: stubs() } })
+    await flushPromises()
+    expect(wrapper.get('[data-test="account-filter-label"]').text()).toBe('acc-2')
+
+    // 二次变更 query：切到新账号的精准请求且不带 tab，应自动切回 usage tab 并更新回显
+    list.mockClear()
+    delete routeQuery.tab
+    routeQuery.account_id = '9'
+    routeQuery.usage_log_id = '777'
+    routeQuery.request_id = 'req-777'
+    await flushPromises()
+
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        account_id: 9,
+        usage_log_id: 777,
+        request_id: 'req-777',
+      }),
+      expect.anything(),
+    )
+    expect(wrapper.get('[data-test="account-filter-label"]').text()).toBe('acc-9')
+    expect(wrapper.get('[data-testid="exact-request-pin-banner"]').exists()).toBe(true)
+
+    // 再次变更 query：清空 account_id 与锁定参数，仅按 model 筛选，旧账号回显应被清空
+    list.mockClear()
+    delete routeQuery.account_id
+    delete routeQuery.usage_log_id
+    delete routeQuery.request_id
+    routeQuery.model = 'claude-sonnet-4'
+    await flushPromises()
+
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        account_id: undefined,
+        usage_log_id: undefined,
+        request_id: undefined,
+        model: 'claude-sonnet-4',
+      }),
+      expect.anything(),
+    )
+    expect(wrapper.get('[data-test="account-filter-label"]').text()).toBe('')
+    expect(wrapper.find('[data-testid="exact-request-pin-banner"]').exists()).toBe(false)
+  })
+
+  it('clears route filter queries when resetFilters is triggered', async () => {
+    routeQuery.account_id = '2'
+    routeQuery.usage_log_id = '4854'
+    routeQuery.model = 'grok-3-mini'
+
+    const wrapper = mount(UsageView, { global: { stubs: stubs() } })
+    await flushPromises()
+
+    list.mockClear()
+    await wrapper.get('button.reset-filters').trigger('click')
+    await flushPromises()
+
+    expect(routerReplace).toHaveBeenCalledWith({ query: {} })
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens errors tab directly and loads account error logs when tab=errors is in query', async () => {
+    routeQuery.tab = 'errors'
+    routeQuery.account_id = '2'
+    routeQuery.start_date = '2026-09-07'
+    routeQuery.end_date = '2026-09-07'
+
+    mount(UsageView, { global: { stubs: stubs() } })
+    await flushPromises()
+
+    expect(listErrorLogs).toHaveBeenCalledWith(
+      expect.objectContaining({ account_id: 2 }),
+      expect.anything(),
+    )
+    expect(getErrorLogsSummary).toHaveBeenCalledWith(
+      expect.objectContaining({ account_id: 2 }),
+      expect.anything(),
+    )
+  })
+
+  it('passes usageStats summary to UsageTable', async () => {
+    getStats.mockResolvedValue({
+      total_requests: 15,
+      total_input_tokens: 10000,
+      total_output_tokens: 2500,
+      total_cache_tokens: 3000,
+      total_cache_creation_tokens: 1000,
+      total_cache_read_tokens: 2000,
+      total_tokens: 15500,
+      total_cost: 1.2,
+      total_actual_cost: 1.5,
+      total_account_cost: 0.9,
+      average_duration_ms: 800,
+    })
+
+    const wrapper = mount(UsageView, { global: { stubs: stubs() } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="usage-table"]').attributes('data-summary-total-tokens')).toBe('15500')
   })
 })

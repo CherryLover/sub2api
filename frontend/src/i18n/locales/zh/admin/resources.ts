@@ -282,6 +282,11 @@ export default {
       ipAddress: 'IP',
       clickToFilterByUser: '点击下钻筛选该用户的用量明细',
       clickToFilterByAccount: '点击下钻筛选该账号的用量明细',
+      exactPinWithBoth: '已定位到指定请求 #{id} ({requestId})',
+      exactPinWithId: '已定位到指定请求 #{id}',
+      exactPinWithRequestId: '已定位到指定请求 {requestId}',
+      viewAllAccountRecords: '查看该账号全部记录',
+      viewAllRecords: '查看全部记录',
       failedToLoadUser: '加载用户信息失败',
       userDeletedBadge: '已删除',
       errorSummary: {

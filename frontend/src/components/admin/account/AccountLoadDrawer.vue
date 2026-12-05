@@ -15,6 +15,16 @@
 
     <template #actions>
       <button
+        v-if="!userReadonly && account"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 transition-colors hover:border-primary-300 hover:bg-primary-50 hover:text-primary-700 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200 dark:hover:border-primary-500/50 dark:hover:bg-primary-900/20 dark:hover:text-primary-300"
+        data-testid="load-drawer-view-usage"
+        @click="openAccountInUsage"
+      >
+        <span>{{ t('admin.accounts.capacity.load.viewInUsage') }}</span>
+        <Icon name="externalLink" size="xs" />
+      </button>
+      <button
         type="button"
         class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-dark-700 dark:hover:text-dark-300"
         :title="t('admin.accounts.capacity.load.refresh')"
@@ -95,22 +105,102 @@
       </div>
 
       <template v-else-if="data">
+        <!-- 整窗汇总（不受明细 limit=50 截断影响） -->
+        <section
+          class="rounded-lg border border-gray-200 bg-gray-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60"
+          data-testid="load-drawer-summary"
+        >
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <h4 class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400" data-testid="load-summary-title">
+              {{ t('admin.accounts.capacity.load.windowSummaryTitle', { minutes: data.window_minutes ?? windowMinutes }) }}
+            </h4>
+          </div>
+          <div :class="['grid gap-2 text-xs', userReadonly ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6']">
+            <div class="rounded-md bg-white px-2.5 py-1.5 ring-1 ring-gray-200/70 dark:bg-dark-800 dark:ring-dark-700" data-testid="load-summary-users">
+              <div class="text-[11px] text-gray-400 dark:text-gray-500">{{ t('admin.accounts.capacity.load.summaryMetrics.users') }}</div>
+              <div class="font-mono font-semibold text-gray-800 dark:text-gray-100">{{ formatNumber(summary.distinct_users) }}</div>
+            </div>
+            <div
+              v-if="!userReadonly"
+              class="rounded-md bg-white px-2.5 py-1.5 ring-1 ring-gray-200/70 dark:bg-dark-800 dark:ring-dark-700"
+              data-testid="load-summary-keys"
+            >
+              <div class="text-[11px] text-gray-400 dark:text-gray-500">{{ t('admin.accounts.capacity.load.summaryMetrics.apiKeys') }}</div>
+              <div class="font-mono font-semibold text-gray-800 dark:text-gray-100">{{ formatNumber(summary.distinct_api_keys ?? 0) }}</div>
+            </div>
+            <div class="rounded-md bg-white px-2.5 py-1.5 ring-1 ring-gray-200/70 dark:bg-dark-800 dark:ring-dark-700" data-testid="load-summary-models">
+              <div class="text-[11px] text-gray-400 dark:text-gray-500">{{ t('admin.accounts.capacity.load.summaryMetrics.models') }}</div>
+              <div class="font-mono font-semibold text-gray-800 dark:text-gray-100">{{ formatNumber(summary.distinct_models) }}</div>
+            </div>
+            <div class="rounded-md bg-white px-2.5 py-1.5 ring-1 ring-gray-200/70 dark:bg-dark-800 dark:ring-dark-700" data-testid="load-summary-avg-duration">
+              <div class="text-[11px] text-gray-400 dark:text-gray-500">{{ t('admin.accounts.capacity.load.summaryMetrics.avgDuration') }}</div>
+              <div class="font-mono font-semibold text-gray-800 dark:text-gray-100">{{ formatMs(summary.avg_duration_ms) }}</div>
+            </div>
+            <div class="rounded-md bg-white px-2.5 py-1.5 ring-1 ring-gray-200/70 dark:bg-dark-800 dark:ring-dark-700" data-testid="load-summary-avg-first-token">
+              <div class="text-[11px] text-gray-400 dark:text-gray-500">{{ t('admin.accounts.capacity.load.summaryMetrics.avgFirstToken') }}</div>
+              <div class="font-mono font-semibold text-gray-800 dark:text-gray-100">{{ formatMs(summary.avg_first_token_ms) }}</div>
+            </div>
+            <div
+              v-if="!userReadonly"
+              class="rounded-md bg-white px-2.5 py-1.5 ring-1 ring-gray-200/70 dark:bg-dark-800 dark:ring-dark-700"
+              :title="summaryCostTooltip"
+              data-testid="load-summary-cost"
+            >
+              <div class="text-[11px] text-gray-400 dark:text-gray-500">{{ t('admin.accounts.capacity.load.summaryMetrics.totalCost') }}</div>
+              <div class="font-mono font-semibold text-gray-800 dark:text-gray-100">{{ formatCost(summary.actual_cost ?? 0) }}</div>
+            </div>
+          </div>
+
+          <div
+            v-if="!userReadonly"
+            class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-white px-2.5 py-1.5 text-xs ring-1 ring-gray-200/70 dark:bg-dark-800 dark:ring-dark-700"
+            :title="formatTokenTooltip(summary)"
+            data-testid="load-summary-tokens"
+          >
+            <span class="text-[11px] text-gray-400 dark:text-gray-500">
+              {{ t('admin.accounts.capacity.load.summaryMetrics.totalTokens') }}
+            </span>
+            <span class="font-mono font-semibold text-gray-800 dark:text-gray-100" data-testid="load-summary-tokens-total">
+              {{ formatNumber(summaryTotalTokens) }}
+            </span>
+            <span class="inline-flex items-center gap-1 whitespace-nowrap font-mono">
+              <span class="text-[10px] font-sans font-medium text-blue-600 dark:text-blue-400">{{ t('admin.accounts.capacity.load.tokens.inputShort') }}</span>
+              <span class="text-gray-700 dark:text-gray-200">{{ formatNumber(summary.input_tokens ?? 0) }}</span>
+            </span>
+            <span class="inline-flex items-center gap-1 whitespace-nowrap font-mono">
+              <span class="text-[10px] font-sans font-medium text-emerald-600 dark:text-emerald-400">{{ t('admin.accounts.capacity.load.tokens.outputShort') }}</span>
+              <span class="text-gray-700 dark:text-gray-200">{{ formatNumber(summary.output_tokens ?? 0) }}</span>
+            </span>
+            <span class="inline-flex items-center gap-1 whitespace-nowrap font-mono">
+              <span class="text-[10px] font-sans font-medium text-amber-600 dark:text-amber-400">{{ t('admin.accounts.capacity.load.tokens.cacheReadShort') }}</span>
+              <span class="text-gray-700 dark:text-gray-200">{{ formatNumber(summary.cache_read_tokens ?? 0) }}</span>
+            </span>
+            <span class="inline-flex items-center gap-1 whitespace-nowrap font-mono">
+              <span class="text-[10px] font-sans font-medium text-purple-600 dark:text-purple-400">{{ t('admin.accounts.capacity.load.tokens.cacheCreateShort') }}</span>
+              <span class="text-gray-700 dark:text-gray-200">{{ formatNumber(summary.cache_creation_tokens ?? 0) }}</span>
+            </span>
+          </div>
+        </section>
+
         <!-- 按密钥 / 按模型 chips -->
         <section v-if="!userReadonly" class="space-y-1.5" data-testid="load-drawer-by-key">
           <h4 class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
             {{ t('admin.accounts.capacity.load.byApiKey') }}
           </h4>
           <div v-if="byApiKey.length" class="flex flex-wrap gap-1.5">
-            <span
+            <button
               v-for="item in byApiKey"
               :key="item.api_key_id"
-              class="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-xs text-sky-700 ring-1 ring-inset ring-sky-200 dark:bg-sky-900/20 dark:text-sky-300 dark:ring-sky-500/30"
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-xs text-sky-700 ring-1 ring-inset ring-sky-200 transition-colors hover:bg-sky-100 hover:ring-sky-300 dark:bg-sky-900/20 dark:text-sky-300 dark:ring-sky-500/30 dark:hover:bg-sky-900/40"
+              :title="t('admin.accounts.capacity.load.viewKeyInUsage')"
               data-testid="load-chip-key"
+              @click="openApiKeyInUsage(item.api_key_id)"
             >
               <span class="font-medium">{{ item.name || `#${item.api_key_id}` }}</span>
               <span class="opacity-70">{{ t('admin.accounts.capacity.load.count', { count: item.count }) }}</span>
               <span v-if="!userReadonly" class="font-mono opacity-70">{{ formatCost(item.cost) }}</span>
-            </span>
+            </button>
           </div>
           <p v-else class="text-xs text-gray-400 dark:text-gray-500">-</p>
         </section>
@@ -120,16 +210,28 @@
             {{ t('admin.accounts.capacity.load.byModel') }}
           </h4>
           <div v-if="byModel.length" class="flex flex-wrap gap-1.5">
-            <span
-              v-for="item in byModel"
-              :key="item.model"
-              class="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2.5 py-0.5 text-xs text-violet-700 ring-1 ring-inset ring-violet-200 dark:bg-violet-900/20 dark:text-violet-300 dark:ring-violet-500/30"
-              data-testid="load-chip-model"
-            >
-              <span class="font-medium">{{ item.model }}</span>
-              <span class="opacity-70">{{ t('admin.accounts.capacity.load.count', { count: item.count }) }}</span>
-              <span v-if="!userReadonly" class="font-mono opacity-70">{{ formatCost(item.cost) }}</span>
-            </span>
+            <template v-for="item in byModel" :key="item.model">
+              <button
+                v-if="!userReadonly"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1 rounded-full bg-violet-50 px-2.5 py-0.5 text-xs text-violet-700 ring-1 ring-inset ring-violet-200 transition-colors hover:bg-violet-100 hover:ring-violet-300 dark:bg-violet-900/20 dark:text-violet-300 dark:ring-violet-500/30 dark:hover:bg-violet-900/40"
+                :title="t('admin.accounts.capacity.load.viewModelInUsage')"
+                data-testid="load-chip-model"
+                @click="openModelInUsage(item.model)"
+              >
+                <span class="font-medium">{{ item.model }}</span>
+                <span class="opacity-70">{{ t('admin.accounts.capacity.load.count', { count: item.count }) }}</span>
+                <span class="font-mono opacity-70">{{ formatCost(item.cost) }}</span>
+              </button>
+              <span
+                v-else
+                class="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2.5 py-0.5 text-xs text-violet-700 ring-1 ring-inset ring-violet-200 dark:bg-violet-900/20 dark:text-violet-300 dark:ring-violet-500/30"
+                data-testid="load-chip-model"
+              >
+                <span class="font-medium">{{ item.model }}</span>
+                <span class="opacity-70">{{ t('admin.accounts.capacity.load.count', { count: item.count }) }}</span>
+              </span>
+            </template>
           </div>
           <p v-else class="text-xs text-gray-400 dark:text-gray-500">-</p>
         </section>
@@ -162,12 +264,30 @@
                   <th class="whitespace-nowrap px-1.5 py-1.5 font-medium">{{ t('admin.accounts.capacity.load.columns.model') }}</th>
                   <th class="w-[74px] px-1.5 py-1.5 text-right font-medium">{{ t('admin.accounts.capacity.load.columns.duration') }}</th>
                   <th class="hidden w-[74px] px-1.5 py-1.5 text-right font-medium sm:table-cell">{{ t('admin.accounts.capacity.load.columns.firstToken') }}</th>
-                  <th v-if="!userReadonly" class="w-[140px] whitespace-nowrap px-1.5 py-1.5 text-right font-medium">{{ t('admin.accounts.capacity.load.columns.tokens') }}</th>
+                  <th
+                    v-if="!userReadonly"
+                    class="w-[168px] whitespace-nowrap px-1.5 py-1.5 text-right font-medium"
+                    :title="tokenColumnHeaderTooltip"
+                    data-testid="load-header-tokens"
+                  >
+                    <div>{{ t('admin.accounts.capacity.load.columns.tokens') }}</div>
+                    <div class="text-[10px] font-normal normal-case tracking-normal text-gray-400 dark:text-gray-500">
+                      {{ t('admin.accounts.capacity.load.tokens.columnHint') }}
+                    </div>
+                  </th>
                   <th v-if="!userReadonly" class="sticky right-0 w-[88px] whitespace-nowrap bg-gray-50 py-1.5 pl-1.5 pr-3 text-right font-medium dark:bg-dark-700">{{ t('admin.accounts.capacity.load.columns.cost') }}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
-                <tr v-for="item in requestItems" :key="item.id" class="text-gray-700 dark:text-gray-200" data-testid="load-request-row">
+                <tr
+                  v-for="item in requestItems"
+                  :key="item.id"
+                  class="text-gray-700 dark:text-gray-200"
+                  :class="!userReadonly ? 'group cursor-pointer transition-colors hover:bg-primary-50/50 dark:hover:bg-primary-900/15' : ''"
+                  :title="!userReadonly ? t('admin.accounts.capacity.load.viewRequestInUsage') : undefined"
+                  data-testid="load-request-row"
+                  @click="!userReadonly && openRequestInUsage(item)"
+                >
                   <td class="whitespace-nowrap px-1.5 py-1.5 font-mono text-gray-500 dark:text-gray-400">{{ formatTime(item.created_at) }}</td>
                   <td class="hidden px-1.5 py-1.5 sm:table-cell">
                     <div class="truncate" :title="item.user?.email || ''">{{ item.user?.email || '-' }}</div>
@@ -193,13 +313,43 @@
                   </td>
                   <td class="whitespace-nowrap px-1.5 py-1.5 text-right font-mono">{{ formatMs(item.duration_ms) }}</td>
                   <td class="hidden whitespace-nowrap px-1.5 py-1.5 text-right font-mono sm:table-cell">{{ formatMs(item.first_token_ms) }}</td>
-                  <!-- 输入/输出各自不换行；缓存命中放不下时才折到第二行，不为了极端值把整列钉宽（两段中间的空格是换行点，别删） -->
-                  <td v-if="!userReadonly" class="px-1.5 py-1.5 text-right font-mono">
-                    <span class="whitespace-nowrap">{{ formatNumber(item.input_tokens) }} / {{ formatNumber(item.output_tokens) }}</span> <span v-if="item.cache_read_tokens" class="whitespace-nowrap text-gray-400 dark:text-gray-500">(+{{ formatNumber(item.cache_read_tokens) }})</span>
+                  <!-- 明确标识输入 / 输出 / 缓读 / 缓写四项，缓存项按需折到第二行，悬停 title 查看完整明细与总计 -->
+                  <td
+                    v-if="!userReadonly"
+                    class="px-1.5 py-1.5 text-right font-mono"
+                    :title="formatTokenTooltip(item)"
+                    data-testid="load-request-tokens"
+                  >
+                    <div class="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5">
+                      <span class="inline-flex items-center gap-0.5 whitespace-nowrap" data-testid="token-input">
+                        <span class="text-[10px] font-sans font-medium text-blue-600 dark:text-blue-400">{{ t('admin.accounts.capacity.load.tokens.inputShort') }}</span>
+                        <span>{{ formatNumber(item.input_tokens) }}</span>
+                      </span>
+                      <span class="inline-flex items-center gap-0.5 whitespace-nowrap" data-testid="token-output">
+                        <span class="text-[10px] font-sans font-medium text-emerald-600 dark:text-emerald-400">{{ t('admin.accounts.capacity.load.tokens.outputShort') }}</span>
+                        <span>{{ formatNumber(item.output_tokens) }}</span>
+                      </span>
+                      <span
+                        v-if="item.cache_read_tokens"
+                        class="inline-flex items-center gap-0.5 whitespace-nowrap text-amber-600 dark:text-amber-400"
+                        data-testid="token-cache-read"
+                      >
+                        <span class="text-[10px] font-sans font-medium">{{ t('admin.accounts.capacity.load.tokens.cacheReadShort') }}</span>
+                        <span>{{ formatNumber(item.cache_read_tokens) }}</span>
+                      </span>
+                      <span
+                        v-if="item.cache_creation_tokens"
+                        class="inline-flex items-center gap-0.5 whitespace-nowrap text-purple-600 dark:text-purple-400"
+                        data-testid="token-cache-create"
+                      >
+                        <span class="text-[10px] font-sans font-medium">{{ t('admin.accounts.capacity.load.tokens.cacheCreateShort') }}</span>
+                        <span>{{ formatNumber(item.cache_creation_tokens) }}</span>
+                      </span>
+                    </div>
                   </td>
                   <td
                     v-if="!userReadonly"
-                    class="sticky right-0 whitespace-nowrap bg-white py-1.5 pl-1.5 pr-3 text-right font-mono dark:bg-dark-800"
+                    class="sticky right-0 whitespace-nowrap bg-white py-1.5 pl-1.5 pr-3 text-right font-mono transition-colors group-hover:bg-primary-50/50 dark:bg-dark-800 dark:group-hover:bg-primary-900/15"
                     data-testid="load-request-cost"
                   >{{ formatCost(item.actual_cost) }}</td>
                 </tr>
@@ -214,10 +364,22 @@
 
       <!-- 同期错误：独立读取，失败只提示不阻断 -->
       <section v-if="!userReadonly" class="space-y-1.5" data-testid="load-drawer-errors">
-        <h4 class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-          {{ t('admin.accounts.capacity.load.errors') }}
-          <span v-if="errorLogs.length" class="ml-1 rounded-full bg-red-100 px-1.5 py-px text-[10px] font-medium text-red-600 dark:bg-red-900/30 dark:text-red-400">{{ errorLogs.length }}</span>
-        </h4>
+        <div class="flex items-center justify-between gap-2">
+          <h4 class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.capacity.load.errors') }}
+            <span v-if="errorLogs.length" class="ml-1 rounded-full bg-red-100 px-1.5 py-px text-[10px] font-medium text-red-600 dark:bg-red-900/30 dark:text-red-400">{{ errorLogs.length }}</span>
+          </h4>
+          <button
+            v-if="account"
+            type="button"
+            class="inline-flex items-center gap-1 text-xs font-medium text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+            data-testid="load-drawer-view-errors"
+            @click="openErrorsInUsage"
+          >
+            <span>{{ t('admin.accounts.capacity.load.viewAllErrors') }}</span>
+            <Icon name="chevronRight" size="xs" />
+          </button>
+        </div>
         <p v-if="errorLogsFailed" class="text-xs text-amber-600 dark:text-amber-400" data-testid="load-drawer-errors-failed">
           {{ t('admin.accounts.capacity.load.errorsFailed') }}
         </p>
@@ -248,11 +410,16 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { adminAPI } from '@/api/admin'
 import userChannelsAPI from '@/api/channels'
 import { listErrorLogs } from '@/api/admin/ops'
 import type { OpsErrorLog } from '@/api/admin/ops'
-import type { AccountRecentRequestsResponse } from '@/api/admin/accounts'
+import type {
+  AccountRecentRequestItem,
+  AccountRecentRequestSummary,
+  AccountRecentRequestsResponse,
+} from '@/api/admin/accounts'
 import type { GroupPlatform } from '@/types'
 import SideDrawer from '@/components/common/SideDrawer.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
@@ -293,6 +460,92 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const router = useRouter()
+
+const formatLocalDate = (date: Date): string => {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+const getWindowDateRange = (): { start_date: string; end_date: string } => {
+  const end = new Date()
+  const start = new Date(end.getTime() - windowMinutes.value * 60 * 1000)
+  return {
+    start_date: formatLocalDate(start),
+    end_date: formatLocalDate(end),
+  }
+}
+
+const navigateToUsage = (query: Record<string, string | number | undefined>) => {
+  if (props.userReadonly || !props.account) return
+  const cleaned: Record<string, string> = {}
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== '') {
+      cleaned[key] = String(value)
+    }
+  }
+  emit('close')
+  void router.push({ path: '/admin/usage', query: cleaned })
+}
+
+const openAccountInUsage = () => {
+  if (!props.account) return
+  navigateToUsage({
+    account_id: props.account.id,
+    ...getWindowDateRange(),
+  })
+}
+
+const openApiKeyInUsage = (apiKeyId: number) => {
+  if (!props.account) return
+  navigateToUsage({
+    account_id: props.account.id,
+    api_key_id: apiKeyId,
+    ...getWindowDateRange(),
+  })
+}
+
+const openModelInUsage = (model: string) => {
+  if (!props.account) return
+  navigateToUsage({
+    account_id: props.account.id,
+    model,
+    ...getWindowDateRange(),
+  })
+}
+
+const openRequestInUsage = (item: AccountRecentRequestItem) => {
+  if (props.userReadonly || !props.account) return
+  // 正在选中文本时不触发整行跳转，避免与复制/拖选冲突
+  const selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
+  if (selectedText && selectedText.trim().length > 0) return
+
+  const created = new Date(item.created_at)
+  const dateRange = Number.isNaN(created.getTime())
+    ? getWindowDateRange()
+    : {
+        start_date: formatLocalDate(created),
+        end_date: formatLocalDate(created),
+      }
+
+  navigateToUsage({
+    account_id: props.account.id,
+    usage_log_id: item.id,
+    request_id: item.request_id || undefined,
+    ...dateRange,
+  })
+}
+
+const openErrorsInUsage = () => {
+  if (!props.account) return
+  navigateToUsage({
+    tab: 'errors',
+    account_id: props.account.id,
+    ...getWindowDateRange(),
+  })
+}
 
 const windowMinutes = ref<number>(DEFAULT_WINDOW_MINUTES)
 const loading = ref(false)
@@ -308,6 +561,60 @@ let requestSeq = 0
 const byApiKey = computed(() => data.value?.by_api_key ?? [])
 const byModel = computed(() => data.value?.by_model ?? [])
 const requestItems = computed(() => data.value?.items ?? [])
+const summary = computed<AccountRecentRequestSummary>(() => data.value?.summary ?? {
+  distinct_users: 0,
+  distinct_api_keys: 0,
+  distinct_models: 0,
+  avg_duration_ms: null,
+  avg_first_token_ms: null,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read_tokens: 0,
+  cache_creation_tokens: 0,
+  total_tokens: 0,
+  total_cost: 0,
+  actual_cost: 0,
+})
+const summaryTotalTokens = computed(() => {
+  const s = summary.value
+  if (typeof s.total_tokens === 'number') return s.total_tokens
+  return (s.input_tokens ?? 0) + (s.output_tokens ?? 0) + (s.cache_read_tokens ?? 0) + (s.cache_creation_tokens ?? 0)
+})
+const tokenColumnHeaderTooltip = computed(() => [
+  `${t('admin.accounts.capacity.load.tokens.inputShort')}: ${t('admin.accounts.capacity.load.tokens.input')}`,
+  `${t('admin.accounts.capacity.load.tokens.outputShort')}: ${t('admin.accounts.capacity.load.tokens.output')}`,
+  `${t('admin.accounts.capacity.load.tokens.cacheReadShort')}: ${t('admin.accounts.capacity.load.tokens.cacheRead')}`,
+  `${t('admin.accounts.capacity.load.tokens.cacheCreateShort')}: ${t('admin.accounts.capacity.load.tokens.cacheCreate')}`,
+].join('\n'))
+const summaryCostTooltip = computed(() => [
+  `${t('admin.accounts.capacity.load.summaryMetrics.actualCost')}: ${formatCost(summary.value.actual_cost ?? 0)}`,
+  `${t('admin.accounts.capacity.load.summaryMetrics.standardCost')}: ${formatCost(summary.value.total_cost ?? 0)}`,
+].join('\n'))
+
+const formatExactNumber = (value: number): string => value.toLocaleString()
+
+const formatTokenTooltip = (tokens: {
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_tokens?: number
+  total_tokens?: number
+}): string => {
+  const input = tokens.input_tokens ?? 0
+  const output = tokens.output_tokens ?? 0
+  const cacheRead = tokens.cache_read_tokens ?? 0
+  const cacheCreate = tokens.cache_creation_tokens ?? 0
+  const total = typeof tokens.total_tokens === 'number'
+    ? tokens.total_tokens
+    : input + output + cacheRead + cacheCreate
+  return [
+    `${t('admin.accounts.capacity.load.tokens.input')}: ${formatExactNumber(input)}`,
+    `${t('admin.accounts.capacity.load.tokens.output')}: ${formatExactNumber(output)}`,
+    `${t('admin.accounts.capacity.load.tokens.cacheRead')}: ${formatExactNumber(cacheRead)}`,
+    `${t('admin.accounts.capacity.load.tokens.cacheCreate')}: ${formatExactNumber(cacheCreate)}`,
+    `${t('admin.accounts.capacity.load.tokens.total')}: ${formatExactNumber(total)}`,
+  ].join('\n')
+}
 
 const currentConcurrency = computed(() => data.value?.current_concurrency ?? props.account?.current_concurrency ?? 0)
 const maxConcurrency = computed(() => data.value?.max_concurrency ?? props.account?.concurrency ?? 0)
