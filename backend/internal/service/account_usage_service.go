@@ -2027,13 +2027,6 @@ func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now t
 	return progress
 }
 
-func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration, now time.Time) time.Time {
-	if progress != nil && progress.ResetsAt != nil && now.Before(*progress.ResetsAt) {
-		return progress.ResetsAt.Add(-fallbackWindow)
-	}
-	return now.Add(-fallbackWindow)
-}
-
 // buildLocalUsageSnapshotForAccount 仅从本地缓存与 Account.Extra 快照构建窗口元数据，不发起任何外部网络请求。
 func (s *AccountUsageService) buildLocalUsageSnapshotForAccount(account *Account, now time.Time) *UsageInfo {
 	if account == nil {

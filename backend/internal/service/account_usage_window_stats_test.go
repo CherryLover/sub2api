@@ -24,9 +24,9 @@ type windowRangeUsageLogRepoStub struct {
 }
 
 var (
-	_ UsageLogRepository                  = (*windowRangeUsageLogRepoStub)(nil)
-	_ accountWindowStatsRangeBatchReader  = (*windowRangeUsageLogRepoStub)(nil)
-	_ accountAllTimeStatsReader           = (*windowRangeUsageLogRepoStub)(nil)
+	_ UsageLogRepository                 = (*windowRangeUsageLogRepoStub)(nil)
+	_ accountWindowStatsRangeBatchReader = (*windowRangeUsageLogRepoStub)(nil)
+	_ accountAllTimeStatsReader          = (*windowRangeUsageLogRepoStub)(nil)
 )
 
 func (r *windowRangeUsageLogRepoStub) GetAccountWindowStats(ctx context.Context, accountID int64, startTime time.Time) (*usagestats.AccountStats, error) {

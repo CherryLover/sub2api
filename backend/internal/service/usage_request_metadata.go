@@ -316,14 +316,14 @@ func TruncatePromptPreview(text string, maxRunes int) string {
 			if runeCount >= maxRunes {
 				break
 			}
-			b.WriteByte(' ')
+			_ = b.WriteByte(' ')
 			runeCount++
 			pendingSpace = false
 		}
 		if runeCount >= maxRunes {
 			break
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 		runeCount++
 		hasOutput = true
 	}

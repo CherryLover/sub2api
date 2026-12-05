@@ -37,17 +37,17 @@ type AccountRecentRequestAPIKey struct {
 // 字段名对应 usage_logs 实际列；model 为展示模型（requested_model 回退 model），
 // upstream_model 仅在发生了模型映射时出现。
 type AccountRecentRequestItem struct {
-	ID              int64                       `json:"id"`
-	RequestID       string                      `json:"request_id"`
-	CreatedAt       time.Time                   `json:"created_at"`
-	User            *AccountRecentRequestUser   `json:"user"`
-	APIKey          *AccountRecentRequestAPIKey `json:"api_key"`
-	Model           string                      `json:"model"`
-	UpstreamModel   *string                     `json:"upstream_model,omitempty"`
-	RequestType     string                      `json:"request_type"`
-	Stream          bool                        `json:"stream"`
-	DurationMs      *int                        `json:"duration_ms"`
-	FirstTokenMs    *int                        `json:"first_token_ms"`
+	ID                  int64                       `json:"id"`
+	RequestID           string                      `json:"request_id"`
+	CreatedAt           time.Time                   `json:"created_at"`
+	User                *AccountRecentRequestUser   `json:"user"`
+	APIKey              *AccountRecentRequestAPIKey `json:"api_key"`
+	Model               string                      `json:"model"`
+	UpstreamModel       *string                     `json:"upstream_model,omitempty"`
+	RequestType         string                      `json:"request_type"`
+	Stream              bool                        `json:"stream"`
+	DurationMs          *int                        `json:"duration_ms"`
+	FirstTokenMs        *int                        `json:"first_token_ms"`
 	InputTokens         int                         `json:"input_tokens"`
 	OutputTokens        int                         `json:"output_tokens"`
 	CacheReadTokens     int                         `json:"cache_read_tokens"`

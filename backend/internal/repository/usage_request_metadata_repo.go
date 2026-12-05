@@ -60,8 +60,10 @@ func (r *usageLogRepository) writeRequestMetadataAsync(items []*service.UsageReq
 		return
 	}
 
-	var exec sqlExecutor = r.db
-	if exec == nil {
+	var exec sqlExecutor
+	if r.db != nil {
+		exec = r.db
+	} else {
 		exec = r.sql
 	}
 	if exec == nil {
@@ -88,7 +90,7 @@ func insertUsageRequestMetadataBatch(ctx context.Context, sqlq sqlExecutor, item
 	}
 	const colsPerRow = 14
 	var query strings.Builder
-	query.WriteString(`
+	_, _ = query.WriteString(`
 		INSERT INTO usage_request_metadata (
 			usage_log_id,
 			request_id,
@@ -119,18 +121,18 @@ func insertUsageRequestMetadataBatch(ctx context.Context, sqlq sqlExecutor, item
 		}
 		cp.Normalize()
 		if written > 0 {
-			query.WriteByte(',')
+			_ = query.WriteByte(',')
 		}
-		query.WriteByte('(')
+		_ = query.WriteByte('(')
 		for i := 0; i < colsPerRow; i++ {
 			if i > 0 {
-				query.WriteByte(',')
+				_ = query.WriteByte(',')
 			}
-			query.WriteByte('$')
-			query.WriteString(strconv.Itoa(argPos))
+			_ = query.WriteByte('$')
+			_, _ = query.WriteString(strconv.Itoa(argPos))
 			argPos++
 		}
-		query.WriteByte(')')
+		_ = query.WriteByte(')')
 		args = append(args,
 			cp.UsageLogID,
 			cp.RequestID,
@@ -152,7 +154,7 @@ func insertUsageRequestMetadataBatch(ctx context.Context, sqlq sqlExecutor, item
 	if written == 0 {
 		return nil
 	}
-	query.WriteString(` ON CONFLICT (usage_log_id) DO NOTHING`)
+	_, _ = query.WriteString(` ON CONFLICT (usage_log_id) DO NOTHING`)
 	_, err := sqlq.ExecContext(ctx, query.String(), args...)
 	return err
 }
