@@ -141,7 +141,11 @@ func (r *usageLogRepository) queryAccountRecentSummary(ctx context.Context, acco
 	`
 	var summary usagestats.AccountRecentRequestSummary
 	var avgDuration, avgFirstToken sql.NullFloat64
-	err := r.sql.QueryRowContext(ctx, query, accountID, startTime, endTime).Scan(
+	err := scanSingleRow(
+		ctx,
+		r.sql,
+		query,
+		[]any{accountID, startTime, endTime},
 		&summary.DistinctUsers,
 		&summary.DistinctAPIKeys,
 		&summary.DistinctModels,
