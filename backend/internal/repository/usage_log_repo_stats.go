@@ -279,7 +279,11 @@ func (r *usageLogRepository) GetAccountTodayStats(ctx context.Context, accountID
 	query := `
 		SELECT
 			COUNT(*) as requests,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
+			COALESCE(SUM(input_tokens::bigint + output_tokens::bigint + cache_creation_tokens::bigint + cache_read_tokens::bigint), 0)::bigint as tokens,
+			COALESCE(SUM(input_tokens::bigint), 0)::bigint as input_tokens,
+			COALESCE(SUM(output_tokens::bigint), 0)::bigint as output_tokens,
+			COALESCE(SUM(cache_read_tokens::bigint), 0)::bigint as cache_read_tokens,
+			COALESCE(SUM(cache_creation_tokens::bigint), 0)::bigint as cache_creation_tokens,
 			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
 			COALESCE(SUM(total_cost), 0) as standard_cost,
 			COALESCE(SUM(actual_cost), 0) as user_cost
@@ -295,6 +299,10 @@ func (r *usageLogRepository) GetAccountTodayStats(ctx context.Context, accountID
 		[]any{accountID, today},
 		&stats.Requests,
 		&stats.Tokens,
+		&stats.InputTokens,
+		&stats.OutputTokens,
+		&stats.CacheReadTokens,
+		&stats.CacheCreationTokens,
 		&stats.Cost,
 		&stats.StandardCost,
 		&stats.UserCost,
@@ -309,7 +317,11 @@ func (r *usageLogRepository) GetAccountWindowStats(ctx context.Context, accountI
 	query := `
 		SELECT
 			COUNT(*) as requests,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
+			COALESCE(SUM(input_tokens::bigint + output_tokens::bigint + cache_creation_tokens::bigint + cache_read_tokens::bigint), 0)::bigint as tokens,
+			COALESCE(SUM(input_tokens::bigint), 0)::bigint as input_tokens,
+			COALESCE(SUM(output_tokens::bigint), 0)::bigint as output_tokens,
+			COALESCE(SUM(cache_read_tokens::bigint), 0)::bigint as cache_read_tokens,
+			COALESCE(SUM(cache_creation_tokens::bigint), 0)::bigint as cache_creation_tokens,
 			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
 			COALESCE(SUM(total_cost), 0) as standard_cost,
 			COALESCE(SUM(actual_cost), 0) as user_cost
@@ -325,6 +337,10 @@ func (r *usageLogRepository) GetAccountWindowStats(ctx context.Context, accountI
 		[]any{accountID, startTime},
 		&stats.Requests,
 		&stats.Tokens,
+		&stats.InputTokens,
+		&stats.OutputTokens,
+		&stats.CacheReadTokens,
+		&stats.CacheCreationTokens,
 		&stats.Cost,
 		&stats.StandardCost,
 		&stats.UserCost,
@@ -346,7 +362,11 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 		SELECT
 			account_id,
 			COUNT(*) as requests,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
+			COALESCE(SUM(input_tokens::bigint + output_tokens::bigint + cache_creation_tokens::bigint + cache_read_tokens::bigint), 0)::bigint as tokens,
+			COALESCE(SUM(input_tokens::bigint), 0)::bigint as input_tokens,
+			COALESCE(SUM(output_tokens::bigint), 0)::bigint as output_tokens,
+			COALESCE(SUM(cache_read_tokens::bigint), 0)::bigint as cache_read_tokens,
+			COALESCE(SUM(cache_creation_tokens::bigint), 0)::bigint as cache_creation_tokens,
 			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
 			COALESCE(SUM(total_cost), 0) as standard_cost,
 			COALESCE(SUM(actual_cost), 0) as user_cost
@@ -367,6 +387,10 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 			&accountID,
 			&stats.Requests,
 			&stats.Tokens,
+			&stats.InputTokens,
+			&stats.OutputTokens,
+			&stats.CacheReadTokens,
+			&stats.CacheCreationTokens,
 			&stats.Cost,
 			&stats.StandardCost,
 			&stats.UserCost,
@@ -385,6 +409,145 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 		}
 	}
 	return result, nil
+}
+
+// GetAccountWindowStatsByRanges 单条 SQL 批量聚合任意多个 (account_id, [start_time, end_time)) 窗口统计。
+// 返回切片与输入 queries 一一对应；未命中记录的窗口返回零值 *usagestats.AccountStats。
+func (r *usageLogRepository) GetAccountWindowStatsByRanges(ctx context.Context, queries []usagestats.AccountWindowRangeQuery) ([]*usagestats.AccountStats, error) {
+	result := make([]*usagestats.AccountStats, len(queries))
+	if len(queries) == 0 {
+		return result, nil
+	}
+
+	reqIndices := make([]int64, len(queries))
+	accountIDs := make([]int64, len(queries))
+	startTimes := make([]string, len(queries))
+	endTimes := make([]string, len(queries))
+	for i, q := range queries {
+		reqIndices[i] = int64(i)
+		accountIDs[i] = q.AccountID
+		startTimes[i] = q.StartTime.UTC().Format(time.RFC3339Nano)
+		endTimes[i] = q.EndTime.UTC().Format(time.RFC3339Nano)
+		result[i] = &usagestats.AccountStats{}
+	}
+
+	query := `
+		WITH req AS (
+			SELECT
+				t.req_idx,
+				t.account_id,
+				t.start_time::timestamptz AS start_time,
+				t.end_time::timestamptz AS end_time
+			FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::text[]) AS t(req_idx, account_id, start_time, end_time)
+		)
+		SELECT
+			req.req_idx,
+			COUNT(ul.id) AS requests,
+			COALESCE(SUM(ul.input_tokens::bigint + ul.output_tokens::bigint + ul.cache_creation_tokens::bigint + ul.cache_read_tokens::bigint), 0)::bigint AS tokens,
+			COALESCE(SUM(ul.input_tokens::bigint), 0)::bigint AS input_tokens,
+			COALESCE(SUM(ul.output_tokens::bigint), 0)::bigint AS output_tokens,
+			COALESCE(SUM(ul.cache_read_tokens::bigint), 0)::bigint AS cache_read_tokens,
+			COALESCE(SUM(ul.cache_creation_tokens::bigint), 0)::bigint AS cache_creation_tokens,
+			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)), 0) AS cost,
+			COALESCE(SUM(ul.total_cost), 0) AS standard_cost,
+			COALESCE(SUM(ul.actual_cost), 0) AS user_cost
+		FROM req
+		LEFT JOIN usage_logs ul
+			ON ul.account_id = req.account_id
+		   AND ul.created_at >= req.start_time
+		   AND ul.created_at < req.end_time
+		GROUP BY req.req_idx
+	`
+
+	rows, err := r.sql.QueryContext(ctx, query, pq.Array(reqIndices), pq.Array(accountIDs), pq.Array(startTimes), pq.Array(endTimes))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var reqIdx int64
+		stats := &usagestats.AccountStats{}
+		if err := rows.Scan(
+			&reqIdx,
+			&stats.Requests,
+			&stats.Tokens,
+			&stats.InputTokens,
+			&stats.OutputTokens,
+			&stats.CacheReadTokens,
+			&stats.CacheCreationTokens,
+			&stats.Cost,
+			&stats.StandardCost,
+			&stats.UserCost,
+		); err != nil {
+			return nil, err
+		}
+		if reqIdx >= 0 && int(reqIdx) < len(result) {
+			result[reqIdx] = stats
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}
+
+// GetAccountAllTimeStats 单条 SQL 聚合账号从创建至今（全部历史 usage_logs）的总体数据。
+func (r *usageLogRepository) GetAccountAllTimeStats(ctx context.Context, accountID int64) (*usagestats.AccountAllTimeStats, error) {
+	tzName := resolveUsageStatsTimezone()
+	query := `
+		SELECT
+			COUNT(*) AS total_requests,
+			COALESCE(SUM(input_tokens::bigint), 0)::bigint AS input_tokens,
+			COALESCE(SUM(output_tokens::bigint), 0)::bigint AS output_tokens,
+			COALESCE(SUM(cache_read_tokens::bigint), 0)::bigint AS cache_read_tokens,
+			COALESCE(SUM(cache_creation_tokens::bigint), 0)::bigint AS cache_creation_tokens,
+			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS total_cost,
+			COALESCE(SUM(actual_cost), 0) AS total_user_cost,
+			COALESCE(SUM(total_cost), 0) AS total_standard_cost,
+			COUNT(DISTINCT DATE(created_at AT TIME ZONE $2)) AS actual_days_used,
+			MIN(created_at) AS first_used_at,
+			MAX(created_at) AS last_used_at
+		FROM usage_logs
+		WHERE account_id = $1
+	`
+
+	stats := &usagestats.AccountAllTimeStats{}
+	var (
+		firstUsedAt sql.NullTime
+		lastUsedAt  sql.NullTime
+	)
+	if err := scanSingleRow(
+		ctx,
+		r.sql,
+		query,
+		[]any{accountID, tzName},
+		&stats.TotalRequests,
+		&stats.InputTokens,
+		&stats.OutputTokens,
+		&stats.CacheReadTokens,
+		&stats.CacheCreationTokens,
+		&stats.TotalCost,
+		&stats.TotalUserCost,
+		&stats.TotalStandardCost,
+		&stats.ActualDaysUsed,
+		&firstUsedAt,
+		&lastUsedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	stats.TotalTokens = stats.InputTokens + stats.OutputTokens + stats.CacheReadTokens + stats.CacheCreationTokens
+	if firstUsedAt.Valid {
+		t := firstUsedAt.Time.UTC()
+		stats.FirstUsedAt = &t
+	}
+	if lastUsedAt.Valid {
+		t := lastUsedAt.Time.UTC()
+		stats.LastUsedAt = &t
+	}
+	return stats, nil
 }
 
 // GetGeminiUsageTotalsBatch 批量聚合 Gemini 账号在窗口内的 Pro/Flash 请求与用量。
@@ -656,9 +819,13 @@ func (r *usageLogRepository) GetGlobalStats(ctx context.Context, startTime, endT
 
 // GetStatsWithFilters gets usage statistics with optional filters
 func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters UsageLogFilters) (*UsageStats, error) {
-	conditions := make([]string, 0, 9)
-	args := make([]any, 0, 9)
+	conditions := make([]string, 0, 11)
+	args := make([]any, 0, 11)
 
+	if filters.UsageLogID > 0 {
+		conditions = append(conditions, fmt.Sprintf("id = $%d", len(args)+1))
+		args = append(args, filters.UsageLogID)
+	}
 	if filters.UserID > 0 {
 		conditions = append(conditions, fmt.Sprintf("user_id = $%d", len(args)+1))
 		args = append(args, filters.UserID)
@@ -674,6 +841,10 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	if filters.GroupID > 0 {
 		conditions = append(conditions, fmt.Sprintf("group_id = $%d", len(args)+1))
 		args = append(args, filters.GroupID)
+	}
+	if requestID := strings.TrimSpace(filters.RequestID); requestID != "" {
+		conditions = append(conditions, fmt.Sprintf("request_id = $%d", len(args)+1))
+		args = append(args, requestID)
 	}
 	conditions, args = appendUsageLogModelWhereCondition(conditions, args, filters.Model, filters.ModelFilterSource)
 	conditions, args = appendRequestTypeOrStreamWhereCondition(conditions, args, filters.RequestType, filters.Stream)

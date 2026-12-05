@@ -39,6 +39,15 @@ type userAccountRecentRequestItem struct {
 	FirstTokenMs *int                          `json:"first_token_ms"`
 }
 
+// userAccountRecentRequestSummary intentionally omits API key counts, token totals,
+// and costs so the read-only user view does not leak admin-sensitive metrics.
+type userAccountRecentRequestSummary struct {
+	DistinctUsers   int64    `json:"distinct_users"`
+	DistinctModels  int64    `json:"distinct_models"`
+	AvgDurationMs   *float64 `json:"avg_duration_ms"`
+	AvgFirstTokenMs *float64 `json:"avg_first_token_ms"`
+}
+
 type userAccountRecentRequestsResponse struct {
 	AccountID          int64                                `json:"account_id"`
 	WindowMinutes      int                                  `json:"window_minutes"`
@@ -46,6 +55,7 @@ type userAccountRecentRequestsResponse struct {
 	MaxConcurrency     int                                  `json:"max_concurrency"`
 	WaitingCount       int                                  `json:"waiting_count"`
 	TotalRequests      int64                                `json:"total_requests"`
+	Summary            userAccountRecentRequestSummary      `json:"summary"`
 	Items              []userAccountRecentRequestItem       `json:"items"`
 	ByAPIKey           []usagestats.AccountRecentAPIKeyStat `json:"by_api_key"`
 	ByModel            []usagestats.AccountRecentModelStat  `json:"by_model"`
@@ -145,9 +155,15 @@ func (h *AvailableChannelHandler) GetAccountRecentRequests(c *gin.Context) {
 		WindowMinutes:  minutes,
 		MaxConcurrency: account.Concurrency,
 		TotalRequests:  recent.TotalRequests,
-		Items:          make([]userAccountRecentRequestItem, 0, len(recent.Items)),
-		ByAPIKey:       []usagestats.AccountRecentAPIKeyStat{},
-		ByModel:        byModel,
+		Summary: userAccountRecentRequestSummary{
+			DistinctUsers:   recent.Summary.DistinctUsers,
+			DistinctModels:  recent.Summary.DistinctModels,
+			AvgDurationMs:   recent.Summary.AvgDurationMs,
+			AvgFirstTokenMs: recent.Summary.AvgFirstTokenMs,
+		},
+		Items:    make([]userAccountRecentRequestItem, 0, len(recent.Items)),
+		ByAPIKey: []usagestats.AccountRecentAPIKeyStat{},
+		ByModel:  byModel,
 	}
 	for i := range recent.Items {
 		log := &recent.Items[i]

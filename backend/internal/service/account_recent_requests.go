@@ -25,6 +25,7 @@ type AccountRecentRequests struct {
 	StartTime     time.Time
 	EndTime       time.Time
 	TotalRequests int64
+	Summary       usagestats.AccountRecentRequestSummary
 	// Items 按 created_at 倒序，最多 limit 条；关联的 User / APIKey 已批量补齐。
 	Items    []UsageLog
 	ByAPIKey []usagestats.AccountRecentAPIKeyStat
@@ -51,6 +52,7 @@ func (s *AccountUsageService) GetAccountRecentRequests(ctx context.Context, acco
 		StartTime:     startTime,
 		EndTime:       endTime,
 		TotalRequests: breakdown.TotalRequests,
+		Summary:       breakdown.Summary,
 		Items:         []UsageLog{},
 		ByAPIKey:      breakdown.ByAPIKey,
 		ByModel:       breakdown.ByModel,

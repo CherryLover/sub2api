@@ -460,6 +460,31 @@ func TestUsageLogRepositoryListWithFiltersRequestID(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestUsageLogRepositoryListWithFiltersUsageLogID(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	filters := usagestats.UsageLogFilters{
+		UsageLogID: 4854,
+		AccountID:  2,
+		RequestID:  " req-1 ",
+	}
+
+	mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM usage_logs WHERE id = \\$1 AND account_id = \\$2 AND request_id = \\$3").
+		WithArgs(int64(4854), int64(2), "req-1").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+
+	mock.ExpectQuery("SELECT .* FROM usage_logs WHERE id = \\$1 AND account_id = \\$2 AND request_id = \\$3 ORDER BY id DESC LIMIT \\$4 OFFSET \\$5").
+		WithArgs(int64(4854), int64(2), "req-1", 20, 0).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	logs, page, err := repo.ListWithFilters(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, filters)
+	require.NoError(t, err)
+	require.Empty(t, logs)
+	require.NotNil(t, page)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestUsageLogRepositoryListWithFiltersRequestedModelSource(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &usageLogRepository{sql: db}
@@ -597,6 +622,41 @@ func TestUsageLogRepositoryGetStatsWithFiltersRequestedModelSource(t *testing.T)
 	require.Equal(t, int64(1), stats.TotalRequests)
 	require.Equal(t, "/v1/responses", stats.Endpoints[0].Endpoint)
 	require.Equal(t, "/v1/responses -> /v1/responses", stats.EndpointPaths[0].Endpoint)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageLogRepositoryGetStatsWithFiltersExactIDs(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	filters := usagestats.UsageLogFilters{
+		UsageLogID: 4854,
+		AccountID:  2,
+		RequestID:  " req-1 ",
+	}
+
+	mock.ExpectQuery("(?s)FROM usage_logs\\s+WHERE id = \\$1 AND account_id = \\$2 AND request_id = \\$3.*GROUP BY GROUPING SETS").
+		WithArgs(int64(4854), int64(2), "req-1").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"inbound_grouped",
+			"upstream_grouped",
+			"inbound_endpoint",
+			"upstream_endpoint",
+			"requests",
+			"input_tokens",
+			"output_tokens",
+			"cache_creation_tokens",
+			"cache_read_tokens",
+			"cost",
+			"actual_cost",
+			"account_cost",
+			"avg_duration_ms",
+		}).
+			AddRow(1, 1, nil, nil, int64(1), int64(10), int64(20), int64(0), int64(0), 0.1, 0.1, 0.1, 120.0))
+
+	stats, err := repo.GetStatsWithFilters(context.Background(), filters)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), stats.TotalRequests)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

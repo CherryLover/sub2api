@@ -185,6 +185,10 @@ type UsageLog struct {
 	// method, eligible candidates, queue wait, failover attempts). Nil for
 	// paths without a routing trace and for historical rows.
 	RoutingInfo *RoutingInfo
+	// RequestMetadata holds structured per-request metadata, remote compaction
+	// details, and a truncated prompt preview stored in usage_request_metadata.
+	// Nil when not captured or expired past the 7-day retention window.
+	RequestMetadata *UsageRequestMetadata
 
 	// Cache TTL Override 标记（管理员强制替换了缓存 TTL 计费）
 	CacheTTLOverridden bool

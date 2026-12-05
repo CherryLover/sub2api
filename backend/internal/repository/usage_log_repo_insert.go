@@ -113,6 +113,7 @@ type usageLogCreateResult struct {
 type usageLogBestEffortRequest struct {
 	prepared usageLogInsertPrepared
 	apiKeyID int64
+	metadata *service.UsageRequestMetadata
 	resultCh chan error
 }
 
@@ -184,9 +185,15 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 		return err
 	}
 
+	if log.RequestMetadata != nil && strings.TrimSpace(log.RequestID) == "" {
+		_, err := r.createSingle(ctx, r.sql, log)
+		return err
+	}
+
 	req := usageLogBestEffortRequest{
 		prepared: prepareUsageLogInsert(log),
 		apiKeyID: log.APIKeyID,
+		metadata: log.RequestMetadata.Clone(),
 		resultCh: make(chan error, 1),
 	}
 	if key, ok := r.bestEffortRecentKey(req.prepared.requestID, req.apiKeyID); ok {
@@ -308,6 +315,11 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 		}
 	}
 	log.RateMultiplier = prepared.rateMultiplier
+	if log.RequestMetadata != nil && log.ID > 0 {
+		if bound := bindUsageRequestMetadata(log.RequestMetadata, log.ID, prepared.requestID, log.CreatedAt); bound != nil {
+			r.writeRequestMetadataAsync([]*service.UsageRequestMetadata{bound})
+		}
+	}
 	return true, nil
 }
 
@@ -518,6 +530,7 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 				}
 			}
 		} else {
+			var metaBatch []*service.UsageRequestMetadata
 			for _, key := range uniqueOrder {
 				reqs := requestsByKey[key]
 				state, ok := stateMap[key]
@@ -534,11 +547,20 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 					req.log.ID = state.ID
 					req.log.CreatedAt = state.CreatedAt
 					req.log.RateMultiplier = preparedByKey[key].rateMultiplier
+					inserted := idx == 0 && insertedMap[key]
+					if inserted && req.log.RequestMetadata != nil && state.ID > 0 {
+						if bound := bindUsageRequestMetadata(req.log.RequestMetadata, state.ID, preparedByKey[key].requestID, state.CreatedAt); bound != nil {
+							metaBatch = append(metaBatch, bound)
+						}
+					}
 					completeUsageLogCreateRequest(req, usageLogCreateResult{
-						inserted: idx == 0 && insertedMap[key],
+						inserted: inserted,
 						err:      nil,
 					})
 				}
+			}
+			if len(metaBatch) > 0 {
+				r.writeRequestMetadataAsync(metaBatch)
 			}
 		}
 	}
@@ -564,12 +586,14 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 		prepared usageLogInsertPrepared
 		apiKeyID int64
 		key      string
+		metadata *service.UsageRequestMetadata
 		reqs     []usageLogBestEffortRequest
 	}
 
 	groupsByKey := make(map[string]*bestEffortGroup, len(batch))
 	groupOrder := make([]*bestEffortGroup, 0, len(batch))
 	preparedList := make([]usageLogInsertPrepared, 0, len(batch))
+	hasMetadata := false
 
 	for idx, req := range batch {
 		prepared := req.prepared
@@ -583,10 +607,16 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 				prepared: prepared,
 				apiKeyID: req.apiKeyID,
 				key:      key,
+				metadata: req.metadata,
 			}
 			groupsByKey[key] = group
 			groupOrder = append(groupOrder, group)
 			preparedList = append(preparedList, prepared)
+		} else if group.metadata == nil && req.metadata != nil {
+			group.metadata = req.metadata
+		}
+		if req.metadata != nil {
+			hasMetadata = true
 		}
 		group.reqs = append(group.reqs, req)
 	}
@@ -601,19 +631,77 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	query, args := buildUsageLogBestEffortInsertQuery(preparedList)
-	if _, err := db.ExecContext(ctx, query, args...); err != nil {
-		logger.LegacyPrintf("repository.usage_log", "best-effort batch insert failed: %v", err)
+	var (
+		batchErr  error
+		metaBatch []*service.UsageRequestMetadata
+	)
+	if hasMetadata {
+		query, args := buildUsageLogBestEffortInsertReturningQuery(preparedList)
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			batchErr = err
+		} else {
+			for rows.Next() {
+				var (
+					id        int64
+					requestID sql.NullString
+					apiKeyID  int64
+				)
+				if scanErr := rows.Scan(&id, &requestID, &apiKeyID); scanErr != nil {
+					logger.LegacyPrintf("repository.usage_request_metadata", "scan best-effort returning row failed: %v", scanErr)
+					continue
+				}
+				if id <= 0 || !requestID.Valid || strings.TrimSpace(requestID.String) == "" {
+					continue
+				}
+				key := usageLogBatchKey(strings.TrimSpace(requestID.String), apiKeyID)
+				if group, ok := groupsByKey[key]; ok && group.metadata != nil {
+					if bound := bindUsageRequestMetadata(group.metadata, id, group.prepared.requestID, group.prepared.createdAt); bound != nil {
+						metaBatch = append(metaBatch, bound)
+					}
+				}
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				logger.LegacyPrintf("repository.usage_request_metadata", "iterate best-effort returning rows failed: %v", rowsErr)
+			}
+			_ = rows.Close()
+		}
+	} else {
+		query, args := buildUsageLogBestEffortInsertQuery(preparedList)
+		_, batchErr = db.ExecContext(ctx, query, args...)
+	}
+
+	if batchErr != nil {
+		logger.LegacyPrintf("repository.usage_log", "best-effort batch insert failed: %v", batchErr)
+		var fallbackMeta []*service.UsageRequestMetadata
 		for _, group := range groupOrder {
-			singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
+			var (
+				singleErr  error
+				insertedID int64
+			)
+			if group.metadata != nil {
+				insertedID, singleErr = execUsageLogInsertReturningID(ctx, db, group.prepared)
+			} else {
+				singleErr = execUsageLogInsertNoResult(ctx, db, group.prepared)
+			}
 			if singleErr != nil {
 				logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
-			} else if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
-				r.bestEffortRecent.SetDefault(group.key, struct{}{})
+			} else {
+				if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
+					r.bestEffortRecent.SetDefault(group.key, struct{}{})
+				}
+				if group.metadata != nil && insertedID > 0 {
+					if bound := bindUsageRequestMetadata(group.metadata, insertedID, group.prepared.requestID, group.prepared.createdAt); bound != nil {
+						fallbackMeta = append(fallbackMeta, bound)
+					}
+				}
 			}
 			for _, req := range group.reqs {
 				sendUsageLogBestEffortResult(req.resultCh, singleErr)
 			}
+		}
+		if len(fallbackMeta) > 0 {
+			r.writeRequestMetadataAsync(fallbackMeta)
 		}
 		return
 	}
@@ -624,6 +712,9 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 		for _, req := range group.reqs {
 			sendUsageLogBestEffortResult(req.resultCh, nil)
 		}
+	}
+	if len(metaBatch) > 0 {
+		r.writeRequestMetadataAsync(metaBatch)
 	}
 }
 
@@ -1153,6 +1244,92 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 	`)
 
 	return query.String(), args
+}
+
+func buildUsageLogBestEffortInsertReturningQuery(preparedList []usageLogInsertPrepared) (string, []any) {
+	query, args := buildUsageLogBestEffortInsertQuery(preparedList)
+	return query + " RETURNING id, request_id, api_key_id", args
+}
+
+func execUsageLogInsertReturningID(ctx context.Context, sqlq sqlExecutor, prepared usageLogInsertPrepared) (int64, error) {
+	var id int64
+	err := scanSingleRow(ctx, sqlq, `
+		INSERT INTO usage_logs (
+			user_id,
+			api_key_id,
+			account_id,
+			request_id,
+			model,
+			requested_model,
+			upstream_model,
+			upstream_response_model,
+			upstream_model_mismatch,
+			group_id,
+			subscription_id,
+			input_tokens,
+			output_tokens,
+			cache_creation_tokens,
+			cache_read_tokens,
+			cache_creation_5m_tokens,
+			cache_creation_1h_tokens,
+			image_output_tokens,
+			image_output_cost,
+			image_input_tokens,
+			image_input_cost,
+			input_cost,
+			output_cost,
+			cache_creation_cost,
+			cache_read_cost,
+			total_cost,
+			actual_cost,
+			rate_multiplier,
+			account_rate_multiplier,
+			billing_type,
+			request_type,
+			stream,
+			openai_ws_mode,
+			duration_ms,
+			first_token_ms,
+			user_agent,
+			ip_address,
+			image_count,
+			image_size,
+			image_input_size,
+			image_output_size,
+			image_size_source,
+			image_size_breakdown,
+			video_count,
+			video_resolution,
+			video_duration_seconds,
+			service_tier,
+			reasoning_effort,
+			inbound_endpoint,
+			upstream_endpoint,
+			cache_ttl_overridden,
+			long_context_billing_applied,
+			channel_id,
+			model_mapping_chain,
+			billing_tier,
+			billing_mode,
+			account_stats_cost,
+			session_id,
+			routing_info,
+			created_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9,
+			$10, $11,
+			$12, $13, $14, $15,
+			$16, $17, $18, $19,
+			$20, $21, $22, $23, $24, $25,
+			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60
+		)
+		ON CONFLICT (request_id, api_key_id) DO NOTHING
+		RETURNING id
+	`, prepared.args, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
 }
 
 func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared usageLogInsertPrepared) error {

@@ -31,6 +31,7 @@ type OpenAIRecordUsageInput struct {
 	IPAddress          string // 请求的客户端 IP 地址
 	SessionID          string // 客户端显式会话标识（session_id / X-Session-Id 等请求头），仅用于用量行会话关联
 	RequestPayloadHash string
+	RequestMetadata    *UsageRequestMetadata // 可选：结构化请求元信息与压缩请求标识（独立表 usage_request_metadata）
 	APIKeyService      APIKeyQuotaUpdater
 	QuotaPlatform      string // user×platform quota platform resolved by the handler before async billing.
 	// PricingAt 是请求级定价时刻（请求开始捕获，与利润门的 D 同源）：高峰因子
@@ -407,6 +408,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	usageLog.SessionID = optionalTrimmedStringPtr(input.SessionID)
 	// 调度轨迹快照（请求未挂轨迹时为 nil）。
 	usageLog.RoutingInfo = RoutingTraceFromContext(ctx).Info()
+	// 结构化请求元信息与压缩请求标识（未采集时为 nil）。
+	usageLog.RequestMetadata = prepareUsageLogRequestMetadata(input.RequestMetadata, requestID)
 
 	if apiKey.GroupID != nil {
 		usageLog.GroupID = apiKey.GroupID

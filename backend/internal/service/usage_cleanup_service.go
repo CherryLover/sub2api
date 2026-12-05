@@ -20,6 +20,11 @@ import (
 
 const (
 	usageCleanupWorkerName = "usage_cleanup_worker"
+
+	defaultUsageRequestMetadataCleanupInterval     = 6 * time.Hour
+	defaultUsageRequestMetadataCleanupInitialDelay = 1 * time.Minute
+	defaultUsageRequestMetadataCleanupBatchSize    = 2000
+	usageRequestMetadataCleanupMaxBatchesPerRun    = 1000
 )
 
 // UsageCleanupService 负责创建与执行使用记录清理任务
@@ -33,6 +38,13 @@ type UsageCleanupService struct {
 	startOnce sync.Once
 	stopOnce  sync.Once
 
+	metadataCleanupStartOnce    sync.Once
+	metadataCleanupInterval     time.Duration
+	metadataCleanupInitialDelay time.Duration
+	metadataCleanupBatchSize    int
+	metadataRetentionDays       int
+
+	workerCtxMu  sync.Mutex
 	workerCtx    context.Context
 	workerCancel context.CancelFunc
 }
@@ -84,6 +96,7 @@ func (s *UsageCleanupService) Start() {
 	if s == nil {
 		return
 	}
+	s.startMetadataRetentionWorker()
 	if s.cfg != nil && !s.cfg.UsageCleanup.Enabled {
 		logger.LegacyPrintf("service.usage_cleanup", "[UsageCleanup] not started (disabled)")
 		return
@@ -100,13 +113,142 @@ func (s *UsageCleanupService) Start() {
 	})
 }
 
+func (s *UsageCleanupService) startMetadataRetentionWorker() {
+	if s == nil || s.repo == nil {
+		return
+	}
+	if _, ok := s.repo.(UsageRequestMetadataCleanupStore); !ok {
+		return
+	}
+	interval := s.metadataCleanupInterval
+	if interval <= 0 {
+		interval = defaultUsageRequestMetadataCleanupInterval
+	}
+	initialDelay := s.metadataCleanupInitialDelay
+	if initialDelay <= 0 {
+		initialDelay = defaultUsageRequestMetadataCleanupInitialDelay
+	}
+	s.metadataCleanupStartOnce.Do(func() {
+		s.workerCtxMu.Lock()
+		if s.workerCtx == nil {
+			s.workerCtx, s.workerCancel = context.WithCancel(context.Background())
+		}
+		ctx := s.workerCtx
+		s.workerCtxMu.Unlock()
+
+		go s.runMetadataRetentionLoop(ctx, initialDelay, interval)
+		logger.LegacyPrintf(
+			"service.usage_cleanup",
+			"[UsageRequestMetadataCleanup] started (retention_days=%d interval=%s initial_delay=%s batch_size=%d)",
+			s.effectiveMetadataRetentionDays(),
+			interval,
+			initialDelay,
+			s.effectiveMetadataCleanupBatchSize(),
+		)
+	})
+}
+
+func (s *UsageCleanupService) runMetadataRetentionLoop(ctx context.Context, initialDelay, interval time.Duration) {
+	timer := time.NewTimer(initialDelay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+
+	s.runMetadataRetentionPass(ctx)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.runMetadataRetentionPass(ctx)
+		}
+	}
+}
+
+func (s *UsageCleanupService) runMetadataRetentionPass(ctx context.Context) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			logger.LegacyPrintf("service.usage_cleanup", "[UsageRequestMetadataCleanup] panic recovered during cleanup pass: %v", rec)
+		}
+	}()
+	deleted, err := s.CleanupExpiredUsageRequestMetadata(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		logger.LegacyPrintf("service.usage_cleanup", "[UsageRequestMetadataCleanup] cleanup pass failed: deleted=%d err=%v", deleted, err)
+		return
+	}
+	if deleted > 0 {
+		logger.LegacyPrintf("service.usage_cleanup", "[UsageRequestMetadataCleanup] cleaned expired rows: deleted=%d", deleted)
+	}
+}
+
+func (s *UsageCleanupService) effectiveMetadataRetentionDays() int {
+	if s != nil && s.metadataRetentionDays > 0 {
+		return s.metadataRetentionDays
+	}
+	return DefaultUsageRequestMetadataRetentionDays
+}
+
+func (s *UsageCleanupService) effectiveMetadataCleanupBatchSize() int {
+	if s != nil && s.metadataCleanupBatchSize > 0 {
+		return s.metadataCleanupBatchSize
+	}
+	return defaultUsageRequestMetadataCleanupBatchSize
+}
+
+// CleanupExpiredUsageRequestMetadata deletes usage_request_metadata rows older than
+// the retention window (default 7 days) in bounded batches until drained or ctx is canceled.
+func (s *UsageCleanupService) CleanupExpiredUsageRequestMetadata(ctx context.Context) (int64, error) {
+	if s == nil || s.repo == nil {
+		return 0, nil
+	}
+	store, ok := s.repo.(UsageRequestMetadataCleanupStore)
+	if !ok {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -s.effectiveMetadataRetentionDays())
+	batchSize := s.effectiveMetadataCleanupBatchSize()
+
+	var totalDeleted int64
+	for batch := 0; batch < usageRequestMetadataCleanupMaxBatchesPerRun; batch++ {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
+		deleted, err := store.DeleteExpiredUsageRequestMetadataBatch(ctx, cutoff, batchSize)
+		if err != nil {
+			return totalDeleted, err
+		}
+		totalDeleted += deleted
+		if deleted < int64(batchSize) {
+			break
+		}
+	}
+	return totalDeleted, nil
+}
+
 func (s *UsageCleanupService) Stop() {
 	if s == nil {
 		return
 	}
 	s.stopOnce.Do(func() {
-		if s.workerCancel != nil {
-			s.workerCancel()
+		s.workerCtxMu.Lock()
+		cancel := s.workerCancel
+		s.workerCtxMu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
 		if s.timingWheel != nil {
 			s.timingWheel.Cancel(usageCleanupWorkerName)

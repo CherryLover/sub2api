@@ -86,6 +86,20 @@ type accountWindowStatsBatchReader interface {
 	GetAccountWindowStatsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, error)
 }
 
+type accountWindowStatsRangeBatchReader interface {
+	GetAccountWindowStatsByRanges(ctx context.Context, queries []usagestats.AccountWindowRangeQuery) ([]*usagestats.AccountStats, error)
+}
+
+type accountAllTimeStatsReader interface {
+	GetAccountAllTimeStats(ctx context.Context, accountID int64) (*usagestats.AccountAllTimeStats, error)
+}
+
+// windowStatsCacheKey 严格按 (accountID, windowKey) 有界索引，避免滚动窗口产生无界 key。
+type windowStatsCacheKey struct {
+	accountID int64
+	windowKey string
+}
+
 // apiUsageCache 缓存从 Anthropic API 获取的使用率数据（utilization, resets_at）
 // 同时支持缓存错误响应（负缓存），防止 429 等错误导致的重试风暴
 type apiUsageCache struct {
@@ -95,9 +109,12 @@ type apiUsageCache struct {
 }
 
 // windowStatsCache 缓存从本地数据库查询的窗口统计（requests, tokens, cost）
+// startUnix 与 hasFixedStart 用于在 TTL 内区分固定起点窗口重置与滚动窗口复用。
 type windowStatsCache struct {
-	stats     *WindowStats
-	timestamp time.Time
+	stats         *WindowStats
+	startUnix     int64
+	hasFixedStart bool
+	timestamp     time.Time
 }
 
 // antigravityUsageCache 缓存 Antigravity 额度数据
@@ -120,7 +137,7 @@ const (
 // UsageCache 封装账户使用量相关的缓存
 type UsageCache struct {
 	apiCache          sync.Map           // accountID -> *apiUsageCache
-	windowStatsCache  sync.Map           // accountID -> *windowStatsCache
+	windowStatsCache  sync.Map           // windowStatsCacheKey{accountID, windowKey} -> *windowStatsCache
 	antigravityCache  sync.Map           // accountID -> *antigravityUsageCache
 	apiFlight         singleflight.Group // 防止同一账号的并发请求击穿缓存（Anthropic）
 	antigravityFlight singleflight.Group // 防止同一 Antigravity 账号的并发请求击穿缓存
@@ -139,11 +156,17 @@ func NewUsageCache() *UsageCache {
 // standard_cost: 标准费用（total_cost，不含倍率）
 // user_cost: 用户/API Key 口径费用（actual_cost，受分组倍率影响）
 type WindowStats struct {
-	Requests     int64   `json:"requests"`
-	Tokens       int64   `json:"tokens"`
-	Cost         float64 `json:"cost"`
-	StandardCost float64 `json:"standard_cost"`
-	UserCost     float64 `json:"user_cost"`
+	Requests            int64      `json:"requests"`
+	Tokens              int64      `json:"tokens"`
+	InputTokens         int64      `json:"input_tokens,omitempty"`
+	OutputTokens        int64      `json:"output_tokens,omitempty"`
+	CacheReadTokens     int64      `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens int64      `json:"cache_creation_tokens,omitempty"`
+	Cost                float64    `json:"cost"`
+	StandardCost        float64    `json:"standard_cost"`
+	UserCost            float64    `json:"user_cost"`
+	WindowStart         *time.Time `json:"window_start,omitempty"`
+	WindowEnd           *time.Time `json:"window_end,omitempty"`
 }
 
 // UsageProgress 使用量进度
@@ -387,6 +410,10 @@ func batchUsageErrorMessage(err error) string {
 }
 
 func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *Account, forceProbe bool) (*UsageInfo, error) {
+	return s.getUsageForAccountInternal(ctx, account, forceProbe, true)
+}
+
+func (s *AccountUsageService) getUsageForAccountInternal(ctx context.Context, account *Account, forceProbe bool, populateWindowStats bool) (*UsageInfo, error) {
 	if account == nil {
 		return nil, fmt.Errorf("account is required")
 	}
@@ -396,13 +423,13 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	// contacting Anthropic with synthetic credentials. Reuse the same persisted
 	// passive snapshot that the account table loads on mount.
 	if account.IsSyntheticUITest() && account.IsAnthropicOAuthOrSetupToken() {
-		return s.getPassiveUsageForAccount(ctx, account)
+		return s.getPassiveUsageForAccountInternal(ctx, account, populateWindowStats)
 	}
 
 	if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
 		// Usage can come from a stored snapshot even when a probe fails. Neither
 		// that nor a working access token proves a rejected refresh token recovered.
-		return s.getOpenAIUsage(ctx, account, forceProbe)
+		return s.getOpenAIUsageInternal(ctx, account, forceProbe, populateWindowStats)
 	}
 
 	if account.Platform == PlatformGemini {
@@ -499,17 +526,19 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 		now := time.Now()
 		usage := s.buildUsageInfo(apiResp, &now)
 
-		// 4. 添加窗口统计（有独立缓存，1 分钟）
-		s.addWindowStats(ctx, account, usage)
-
-		// 5. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值
-		s.syncActiveToPassive(ctx, account.ID, usage)
-
-		// 6. 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
-		// （7d_oi 响应头）的数据，避免主动查询后 7d F 进度条丢失。
+		// 4. 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
+		// （7d_oi 响应头）的数据，避免主动查询后 7d F 进度条丢失，同时让窗口统计一并覆盖它。
 		if usage.SevenDayFable == nil {
 			usage.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
 		}
+
+		// 5. 添加窗口统计（有独立缓存，1 分钟；覆盖 5h / 7d / 7d_sonnet / 7d_fable）
+		if populateWindowStats {
+			s.addWindowStats(ctx, account, usage)
+		}
+
+		// 6. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值
+		s.syncActiveToPassive(ctx, account.ID, usage)
 
 		s.tryClearRecoverableAccountError(ctx, account)
 		return usage, nil
@@ -518,10 +547,12 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	// Setup Token 没有 profile scope，复用响应头采样的窗口数据，不能主动调用 usage API。
 	if account.Type == AccountTypeSetupToken {
 		if supportsAnthropicPassiveUsage(account) {
-			return s.getPassiveUsageForAccount(ctx, account)
+			return s.getPassiveUsageForAccountInternal(ctx, account, populateWindowStats)
 		}
 		usage := s.estimateSetupTokenUsage(account)
-		s.addWindowStats(ctx, account, usage)
+		if populateWindowStats {
+			s.addWindowStats(ctx, account, usage)
+		}
 		return usage, nil
 	}
 
@@ -603,9 +634,9 @@ func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []in
 			var usage *UsageInfo
 			var usageErr error
 			if supportsAnthropicPassiveUsage(account) {
-				usage, usageErr = s.getPassiveUsageForAccount(gctx, account)
+				usage, usageErr = s.getPassiveUsageForAccountInternal(gctx, account, false)
 			} else {
-				usage, usageErr = s.getUsageForAccount(gctx, account, force)
+				usage, usageErr = s.getUsageForAccountInternal(gctx, account, force, false)
 			}
 
 			mu.Lock()
@@ -623,6 +654,8 @@ func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []in
 		return nil, nil, err
 	}
 
+	s.populateWindowStatsBatch(ctx, accountsByID, usageByAccount, time.Now())
+
 	return usageByAccount, errorsByAccount, nil
 }
 
@@ -638,6 +671,10 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 }
 
 func (s *AccountUsageService) getPassiveUsageForAccount(ctx context.Context, account *Account) (*UsageInfo, error) {
+	return s.getPassiveUsageForAccountInternal(ctx, account, true)
+}
+
+func (s *AccountUsageService) getPassiveUsageForAccountInternal(ctx context.Context, account *Account, populateWindowStats bool) (*UsageInfo, error) {
 	if !supportsAnthropicPassiveUsage(account) {
 		return nil, fmt.Errorf("passive usage only supported for Anthropic OAuth/SetupToken accounts")
 	}
@@ -661,8 +698,10 @@ func (s *AccountUsageService) getPassiveUsageForAccount(ctx context.Context, acc
 	// 构建 7d Fable 窗口（从被动采样的 7d_oi 响应头数据）
 	info.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
 
-	// 添加窗口统计
-	s.addWindowStats(ctx, account, info)
+	// 添加窗口统计（单账号路径直接填充；批量路径由 GetUsageBatch 统一走单条批量 SQL）
+	if populateWindowStats {
+		s.addWindowStats(ctx, account, info)
+	}
 	if account.IsSyntheticUITest() {
 		applySyntheticWindowStats(info, account.Extra)
 	}
@@ -750,6 +789,10 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, accountID
 }
 
 func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
+	return s.getOpenAIUsageInternal(ctx, account, force, true)
+}
+
+func (s *AccountUsageService) getOpenAIUsageInternal(ctx context.Context, account *Account, force bool, populateWindowStats bool) (*UsageInfo, error) {
 	now := time.Now()
 	usage := &UsageInfo{UpdatedAt: &now}
 
@@ -806,18 +849,8 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		return usage, nil
 	}
 
-	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)); err == nil {
-		if usage.FiveHour == nil {
-			usage.FiveHour = &UsageProgress{Utilization: 0}
-		}
-		usage.FiveHour.WindowStats = windowStatsFromAccountStats(stats)
-	}
-
-	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.SevenDay, 7*24*time.Hour, now)); err == nil {
-		if usage.SevenDay == nil {
-			usage.SevenDay = &UsageProgress{Utilization: 0}
-		}
-		usage.SevenDay.WindowStats = windowStatsFromAccountStats(stats)
+	if populateWindowStats {
+		s.populateWindowStatsForAccount(ctx, account, usage, now)
 	}
 
 	return usage, nil
@@ -1562,53 +1595,273 @@ func enrichUsageWithAccountError(info *UsageInfo, account *Account) {
 	info.NeedsReauth = false
 }
 
-// addWindowStats 为 usage 数据添加窗口期统计
-// 使用独立缓存（1 分钟），与 API 缓存分离
+type pendingWindowStatTarget struct {
+	accountID     int64
+	windowKey     string
+	usage         *UsageInfo
+	progress      *UsageProgress
+	createOnHit   bool
+	windowStart   time.Time
+	windowEnd     time.Time
+	hasFixedStart bool
+	cacheKey      windowStatsCacheKey
+}
+
+// addWindowStats 为 usage 数据添加所有活跃窗口（5h / 7d / 7d_sonnet / 7d_fable）的精确统计。
+// 使用按 (accountID, windowKey) 有界隔离的独立缓存（1 分钟），并在 value 中记录窗口起点以便重置立即失效。
 func (s *AccountUsageService) addWindowStats(ctx context.Context, account *Account, usage *UsageInfo) {
-	// 修复：即使 FiveHour 为 nil，也要尝试获取统计数据
-	// 因为 SevenDay/SevenDaySonnet/SevenDayFable 可能需要
-	if usage.FiveHour == nil && usage.SevenDay == nil && usage.SevenDaySonnet == nil && usage.SevenDayFable == nil {
+	if account == nil || usage == nil {
+		return
+	}
+	s.populateWindowStatsForAccount(ctx, account, usage, time.Now())
+}
+
+func (s *AccountUsageService) populateWindowStatsForAccount(ctx context.Context, account *Account, usage *UsageInfo, now time.Time) {
+	if account == nil || usage == nil || s.usageLogRepo == nil {
+		return
+	}
+	s.populateWindowStatsBatch(
+		ctx,
+		map[int64]*Account{account.ID: account},
+		map[int64]*UsageInfo{account.ID: usage},
+		now,
+	)
+}
+
+func supportsFiveHourSevenDayWindowStats(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
+		return true
+	}
+	if account.IsAnthropicOAuthOrSetupToken() || account.Type == AccountTypeSetupToken {
+		return true
+	}
+	return false
+}
+
+func resolveFiveHourWindowStart(account *Account, progress *UsageProgress, now time.Time) (time.Time, bool) {
+	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
+		if progress != nil && progress.ResetsAt != nil && now.Before(*progress.ResetsAt) {
+			return progress.ResetsAt.Add(-5 * time.Hour), true
+		}
+		return now.Add(-5 * time.Hour), false
+	}
+	if account != nil && account.SessionWindowStart != nil && account.SessionWindowEnd != nil && now.Before(*account.SessionWindowEnd) {
+		return *account.SessionWindowStart, true
+	}
+	if progress != nil && progress.ResetsAt != nil && now.Before(*progress.ResetsAt) {
+		return progress.ResetsAt.Add(-5 * time.Hour), true
+	}
+	if account != nil {
+		return account.GetCurrentWindowStartTime(), true
+	}
+	return now.Add(-5 * time.Hour), false
+}
+
+func resolveSevenDayWindowStart(progress *UsageProgress, now time.Time) (time.Time, bool) {
+	if progress != nil && progress.ResetsAt != nil && now.Before(*progress.ResetsAt) {
+		return progress.ResetsAt.Add(-7 * 24 * time.Hour), true
+	}
+	return now.Add(-7 * 24 * time.Hour), false
+}
+
+func windowStatsCacheMatches(entry *windowStatsCache, startUnix int64, hasFixedStart bool, now time.Time) bool {
+	if entry == nil || entry.stats == nil {
+		return false
+	}
+	if now.Sub(entry.timestamp) >= windowStatsCacheTTL {
+		return false
+	}
+	if hasFixedStart {
+		return entry.hasFixedStart && entry.startUnix == startUnix
+	}
+	// 无 ResetsAt 的滚动窗口在 TTL 内直接复用，避免每秒起点漂移导致永久 cache miss。
+	return !entry.hasFixedStart
+}
+
+func assignWindowStatsToTarget(t pendingWindowStatTarget, ws *WindowStats) {
+	if ws == nil || t.usage == nil {
+		return
+	}
+	progress := t.progress
+	if progress == nil && t.createOnHit {
+		progress = &UsageProgress{Utilization: 0}
+		switch t.windowKey {
+		case "5h":
+			t.usage.FiveHour = progress
+		case "7d":
+			t.usage.SevenDay = progress
+		}
+	}
+	if progress != nil {
+		progress.WindowStats = ws
+	}
+}
+
+// populateWindowStatsBatch 统一为单账号或批量账号的 5h / 7d / 7d_sonnet / 7d_fable 窗口填充精确统计。
+// 命中 1 分钟缓存的直接返回；所有未命中的窗口合并为单条批量 SQL 查询，避免 N+1。
+func (s *AccountUsageService) populateWindowStatsBatch(
+	ctx context.Context,
+	accountsByID map[int64]*Account,
+	usageByAccount map[int64]*UsageInfo,
+	now time.Time,
+) {
+	if s.usageLogRepo == nil || len(usageByAccount) == 0 {
 		return
 	}
 
-	// 检查窗口统计缓存（1 分钟）
-	var windowStats *WindowStats
-	if cached, ok := s.cache.windowStatsCache.Load(account.ID); ok {
-		if cache, ok := cached.(*windowStatsCache); ok && time.Since(cache.timestamp) < windowStatsCacheTTL {
-			windowStats = cache.stats
+	accountIDs := make([]int64, 0, len(usageByAccount))
+	for id := range usageByAccount {
+		accountIDs = append(accountIDs, id)
+	}
+	// 简单插入排序保持小批量 ID 顺序确定性，避免额外依赖。
+	for i := 1; i < len(accountIDs); i++ {
+		key := accountIDs[i]
+		j := i - 1
+		for j >= 0 && accountIDs[j] > key {
+			accountIDs[j+1] = accountIDs[j]
+			j--
 		}
+		accountIDs[j+1] = key
 	}
 
-	// 如果没有缓存，从数据库查询
-	if windowStats == nil {
-		// 使用统一的窗口开始时间计算逻辑（考虑窗口过期情况）
-		startTime := account.GetCurrentWindowStartTime()
-
-		stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, startTime)
-		if err != nil {
-			log.Printf("Failed to get window stats for account %d: %v", account.ID, err)
+	misses := make([]pendingWindowStatTarget, 0, len(accountIDs)*2)
+	collectTarget := func(accountID int64, windowKey string, usage *UsageInfo, progress *UsageProgress, createOnHit bool, startTime time.Time, hasFixedStart bool) {
+		if progress != nil && progress.WindowStats != nil {
 			return
 		}
+		cacheKey := windowStatsCacheKey{
+			accountID: accountID,
+			windowKey: windowKey,
+		}
+		startUnix := startTime.UTC().Unix()
+		target := pendingWindowStatTarget{
+			accountID:     accountID,
+			windowKey:     windowKey,
+			usage:         usage,
+			progress:      progress,
+			createOnHit:   createOnHit,
+			windowStart:   startTime,
+			windowEnd:     now,
+			hasFixedStart: hasFixedStart,
+			cacheKey:      cacheKey,
+		}
+		if s.cache != nil {
+			if cached, ok := s.cache.windowStatsCache.Load(cacheKey); ok {
+				if entry, ok := cached.(*windowStatsCache); ok && windowStatsCacheMatches(entry, startUnix, hasFixedStart, now) {
+					assignWindowStatsToTarget(target, entry.stats)
+					return
+				}
+			}
+		}
+		misses = append(misses, target)
+	}
 
-		windowStats = &WindowStats{
-			Requests:     stats.Requests,
-			Tokens:       stats.Tokens,
-			Cost:         stats.Cost,
-			StandardCost: stats.StandardCost,
-			UserCost:     stats.UserCost,
+	for _, accountID := range accountIDs {
+		usage := usageByAccount[accountID]
+		account := accountsByID[accountID]
+		if usage == nil || account == nil || !supportsFiveHourSevenDayWindowStats(account) {
+			continue
 		}
 
-		// 缓存窗口统计（1 分钟）
-		s.cache.windowStatsCache.Store(account.ID, &windowStatsCache{
-			stats:     windowStats,
-			timestamp: time.Now(),
-		})
+		isOpenAIOAuth := account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth
+
+		if usage.FiveHour != nil || isOpenAIOAuth {
+			start5h, fixed5h := resolveFiveHourWindowStart(account, usage.FiveHour, now)
+			collectTarget(accountID, "5h", usage, usage.FiveHour, isOpenAIOAuth, start5h, fixed5h)
+		}
+		if usage.SevenDay != nil || isOpenAIOAuth {
+			start7d, fixed7d := resolveSevenDayWindowStart(usage.SevenDay, now)
+			collectTarget(accountID, "7d", usage, usage.SevenDay, isOpenAIOAuth, start7d, fixed7d)
+		}
+		if usage.SevenDaySonnet != nil {
+			startSonnet, fixedSonnet := resolveSevenDayWindowStart(usage.SevenDaySonnet, now)
+			collectTarget(accountID, "7d_sonnet", usage, usage.SevenDaySonnet, false, startSonnet, fixedSonnet)
+		}
+		if usage.SevenDayFable != nil {
+			startFable, fixedFable := resolveSevenDayWindowStart(usage.SevenDayFable, now)
+			collectTarget(accountID, "7d_fable", usage, usage.SevenDayFable, false, startFable, fixedFable)
+		}
 	}
 
-	// 为 FiveHour 添加 WindowStats（5h 窗口统计）
-	if usage.FiveHour != nil {
-		usage.FiveHour.WindowStats = windowStats
+	if len(misses) > 0 {
+		queries := make([]usagestats.AccountWindowRangeQuery, len(misses))
+		for i, target := range misses {
+			queries[i] = usagestats.AccountWindowRangeQuery{
+				AccountID: target.accountID,
+				StartTime: target.windowStart,
+				EndTime:   target.windowEnd,
+			}
+		}
+
+		statsList, err := s.queryAccountWindowStatsByRanges(ctx, queries)
+		if err != nil {
+			log.Printf("Failed to batch query window stats for %d targets: %v", len(misses), err)
+		} else {
+			for i, target := range misses {
+				if i >= len(statsList) || statsList[i] == nil {
+					continue
+				}
+				ws := windowStatsWithRange(statsList[i], target.windowStart, target.windowEnd)
+				assignWindowStatsToTarget(target, ws)
+				if s.cache != nil {
+					s.cache.windowStatsCache.Store(target.cacheKey, &windowStatsCache{
+						stats:         ws,
+						startUnix:     target.windowStart.UTC().Unix(),
+						hasFixedStart: target.hasFixedStart,
+						timestamp:     now,
+					})
+				}
+			}
+		}
 	}
+
+	for _, accountID := range accountIDs {
+		account := accountsByID[accountID]
+		usage := usageByAccount[accountID]
+		if account != nil && usage != nil && account.IsSyntheticUITest() {
+			applySyntheticWindowStats(usage, account.Extra)
+		}
+	}
+}
+
+func (s *AccountUsageService) queryAccountWindowStatsByRanges(
+	ctx context.Context,
+	queries []usagestats.AccountWindowRangeQuery,
+) ([]*usagestats.AccountStats, error) {
+	if len(queries) == 0 {
+		return nil, nil
+	}
+	if s.usageLogRepo == nil {
+		return make([]*usagestats.AccountStats, len(queries)), nil
+	}
+
+	if batchReader, ok := s.usageLogRepo.(accountWindowStatsRangeBatchReader); ok {
+		results, err := batchReader.GetAccountWindowStatsByRanges(ctx, queries)
+		if err == nil {
+			return results, nil
+		}
+		slog.Warn("account_window_stats_range_batch_fallback", "count", len(queries), "error", err)
+	}
+
+	results := make([]*usagestats.AccountStats, len(queries))
+	var firstErr error
+	for i, q := range queries {
+		stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, q.AccountID, q.StartTime)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		results[i] = stats
+	}
+	if firstErr != nil && len(queries) == 1 {
+		return nil, firstErr
+	}
+	return results, nil
 }
 
 // GetTodayStats 获取账号今日统计
@@ -1618,13 +1871,7 @@ func (s *AccountUsageService) GetTodayStats(ctx context.Context, accountID int64
 		return nil, fmt.Errorf("get today stats failed: %w", err)
 	}
 
-	return &WindowStats{
-		Requests:     stats.Requests,
-		Tokens:       stats.Tokens,
-		Cost:         stats.Cost,
-		StandardCost: stats.StandardCost,
-		UserCost:     stats.UserCost,
-	}, nil
+	return windowStatsFromAccountStats(stats), nil
 }
 
 // GetTodayStatsBatch 批量获取账号今日统计，优先走批量 SQL，失败时回退单账号查询。
@@ -1691,12 +1938,29 @@ func windowStatsFromAccountStats(stats *usagestats.AccountStats) *WindowStats {
 		return &WindowStats{}
 	}
 	return &WindowStats{
-		Requests:     stats.Requests,
-		Tokens:       stats.Tokens,
-		Cost:         stats.Cost,
-		StandardCost: stats.StandardCost,
-		UserCost:     stats.UserCost,
+		Requests:            stats.Requests,
+		Tokens:              stats.Tokens,
+		InputTokens:         stats.InputTokens,
+		OutputTokens:        stats.OutputTokens,
+		CacheReadTokens:     stats.CacheReadTokens,
+		CacheCreationTokens: stats.CacheCreationTokens,
+		Cost:                stats.Cost,
+		StandardCost:        stats.StandardCost,
+		UserCost:            stats.UserCost,
 	}
+}
+
+func windowStatsWithRange(stats *usagestats.AccountStats, start, end time.Time) *WindowStats {
+	ws := windowStatsFromAccountStats(stats)
+	if !start.IsZero() {
+		s := start.UTC()
+		ws.WindowStart = &s
+	}
+	if !end.IsZero() {
+		e := end.UTC()
+		ws.WindowEnd = &e
+	}
+	return ws
 }
 
 func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now time.Time) *UsageProgress {
@@ -1770,11 +2034,205 @@ func codexWindowStatsStart(progress *UsageProgress, fallbackWindow time.Duration
 	return now.Add(-fallbackWindow)
 }
 
+// buildLocalUsageSnapshotForAccount 仅从本地缓存与 Account.Extra 快照构建窗口元数据，不发起任何外部网络请求。
+func (s *AccountUsageService) buildLocalUsageSnapshotForAccount(account *Account, now time.Time) *UsageInfo {
+	if account == nil {
+		return nil
+	}
+
+	if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
+		usage := &UsageInfo{UpdatedAt: &now}
+		applyExtraToUsage(usage, account.Extra, now)
+		return usage
+	}
+
+	if account.IsAnthropicOAuthOrSetupToken() || account.Type == AccountTypeSetupToken {
+		if s.cache != nil {
+			if cached, ok := s.cache.apiCache.Load(account.ID); ok {
+				if entry, ok := cached.(*apiUsageCache); ok && entry != nil && entry.response != nil && now.Sub(entry.timestamp) < apiCacheTTL {
+					usage := s.buildUsageInfo(entry.response, &now)
+					if usage.SevenDayFable == nil {
+						usage.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
+					}
+					return usage
+				}
+			}
+		}
+
+		usage := s.estimateSetupTokenUsage(account)
+		usage.SevenDay = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_utilization", "passive_usage_7d_reset")
+		usage.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
+		return usage
+	}
+
+	if account.Platform == PlatformGrok && s.grokQuotaFetcher != nil {
+		return s.grokQuotaFetcher.BuildUsageInfo(account)
+	}
+
+	return nil
+}
+
+func buildAccountWindowSummaryFromProgress(
+	key string,
+	progress *UsageProgress,
+	windowStart time.Time,
+	windowEnd time.Time,
+	now time.Time,
+) usagestats.AccountWindowSummary {
+	startUTC := windowStart.UTC()
+	endUTC := windowEnd.UTC()
+	summary := usagestats.AccountWindowSummary{
+		Key:         key,
+		WindowStart: &startUTC,
+		WindowEnd:   &endUTC,
+	}
+	if progress != nil {
+		util := progress.Utilization
+		summary.Utilization = &util
+		if progress.ResetsAt != nil {
+			resetsUTC := progress.ResetsAt.UTC()
+			summary.ResetsAt = &resetsUTC
+			if now.Before(resetsUTC) {
+				summary.Active = true
+				remaining := int(resetsUTC.Sub(now).Seconds())
+				if remaining < 0 {
+					remaining = 0
+				}
+				summary.RemainingSeconds = remaining
+			}
+		}
+	}
+	return summary
+}
+
+func (s *AccountUsageService) buildAccountWindowsSummary(
+	ctx context.Context,
+	accountID int64,
+	account *Account,
+	startTime, endTime, now time.Time,
+) []usagestats.AccountWindowSummary {
+	windows := make([]usagestats.AccountWindowSummary, 0, 6)
+	queries := make([]usagestats.AccountWindowRangeQuery, 0, 6)
+
+	appendWindow := func(summary usagestats.AccountWindowSummary, qStart, qEnd time.Time) {
+		windows = append(windows, summary)
+		queries = append(queries, usagestats.AccountWindowRangeQuery{
+			AccountID: accountID,
+			StartTime: qStart,
+			EndTime:   qEnd,
+		})
+	}
+
+	if account != nil {
+		snapshot := s.buildLocalUsageSnapshotForAccount(account, now)
+		if supportsFiveHourSevenDayWindowStats(account) {
+			var fiveHour, sevenDay, sevenDaySonnet, sevenDayFable *UsageProgress
+			if snapshot != nil {
+				fiveHour = snapshot.FiveHour
+				sevenDay = snapshot.SevenDay
+				sevenDaySonnet = snapshot.SevenDaySonnet
+				sevenDayFable = snapshot.SevenDayFable
+			}
+
+			start5h, _ := resolveFiveHourWindowStart(account, fiveHour, now)
+			appendWindow(buildAccountWindowSummaryFromProgress("5h", fiveHour, start5h, now, now), start5h, now)
+
+			start7d, _ := resolveSevenDayWindowStart(sevenDay, now)
+			appendWindow(buildAccountWindowSummaryFromProgress("7d", sevenDay, start7d, now, now), start7d, now)
+
+			if sevenDaySonnet != nil {
+				startSonnet, _ := resolveSevenDayWindowStart(sevenDaySonnet, now)
+				appendWindow(buildAccountWindowSummaryFromProgress("7d_sonnet", sevenDaySonnet, startSonnet, now, now), startSonnet, now)
+			}
+			if sevenDayFable != nil {
+				startFable, _ := resolveSevenDayWindowStart(sevenDayFable, now)
+				appendWindow(buildAccountWindowSummaryFromProgress("7d_fable", sevenDayFable, startFable, now, now), startFable, now)
+			}
+		} else if snapshot != nil && snapshot.SevenDay != nil {
+			start7d, _ := resolveSevenDayWindowStart(snapshot.SevenDay, now)
+			appendWindow(buildAccountWindowSummaryFromProgress("7d", snapshot.SevenDay, start7d, now, now), start7d, now)
+		}
+	}
+
+	todayStart := timezone.Today()
+	todayStartUTC := todayStart.UTC()
+	nowUTC := now.UTC()
+	appendWindow(usagestats.AccountWindowSummary{
+		Key:         "today",
+		Active:      true,
+		WindowStart: &todayStartUTC,
+		WindowEnd:   &nowUTC,
+	}, todayStart, now)
+
+	rangeStartUTC := startTime.UTC()
+	rangeEndUTC := endTime.UTC()
+	appendWindow(usagestats.AccountWindowSummary{
+		Key:         "30d",
+		Active:      true,
+		WindowStart: &rangeStartUTC,
+		WindowEnd:   &rangeEndUTC,
+	}, startTime, endTime)
+
+	statsList, err := s.queryAccountWindowStatsByRanges(ctx, queries)
+	if err != nil {
+		slog.Warn("account_windows_summary_query_failed", "account_id", accountID, "error", err)
+		return windows
+	}
+
+	for i := range windows {
+		if i >= len(statsList) || statsList[i] == nil {
+			continue
+		}
+		st := statsList[i]
+		windows[i].Requests = st.Requests
+		windows[i].Tokens = st.Tokens
+		windows[i].InputTokens = st.InputTokens
+		windows[i].OutputTokens = st.OutputTokens
+		windows[i].CacheReadTokens = st.CacheReadTokens
+		windows[i].CacheCreationTokens = st.CacheCreationTokens
+		windows[i].Cost = st.Cost
+		windows[i].UserCost = st.UserCost
+		windows[i].StandardCost = st.StandardCost
+	}
+
+	return windows
+}
+
 func (s *AccountUsageService) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime time.Time) (*usagestats.AccountUsageStatsResponse, error) {
 	stats, err := s.usageLogRepo.GetAccountUsageStats(ctx, accountID, startTime, endTime)
 	if err != nil {
 		return nil, fmt.Errorf("get account usage stats failed: %w", err)
 	}
+	if stats == nil {
+		return nil, nil
+	}
+
+	var account *Account
+	if s.accountRepo != nil {
+		loaded, loadErr := s.accountRepo.GetByID(ctx, accountID)
+		if loadErr != nil {
+			slog.Warn("account_usage_stats_load_account_failed", "account_id", accountID, "error", loadErr)
+		} else {
+			account = loaded
+		}
+	}
+
+	now := time.Now()
+	stats.Windows = s.buildAccountWindowsSummary(ctx, accountID, account, startTime, endTime, now)
+
+	if allTimeReader, ok := s.usageLogRepo.(accountAllTimeStatsReader); ok {
+		allTime, allTimeErr := allTimeReader.GetAccountAllTimeStats(ctx, accountID)
+		if allTimeErr != nil {
+			slog.Warn("account_usage_stats_all_time_failed", "account_id", accountID, "error", allTimeErr)
+		} else if allTime != nil {
+			if account != nil && !account.CreatedAt.IsZero() {
+				createdUTC := account.CreatedAt.UTC()
+				allTime.AccountCreatedAt = &createdUTC
+			}
+			stats.AllTime = allTime
+		}
+	}
+
 	return stats, nil
 }
 
