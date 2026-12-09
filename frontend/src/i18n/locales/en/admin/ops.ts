@@ -1,5 +1,8 @@
+import errorDiagnosis from './opsErrorDiagnosis'
+
 export default {
     ops: {
+      errorDiagnosis,
       title: 'Ops Monitoring',
       description: 'Operational monitoring and troubleshooting',
       // Dashboard

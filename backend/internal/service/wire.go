@@ -585,6 +585,20 @@ func ProvideIdempotencyCleanupService(repo IdempotencyRepository, cfg *config.Co
 	return svc
 }
 
+// ProvideAccountQuotaWindowWorker 创建并启动账号 5h/7d 周期额度历史 worker，
+// 同时把仓储与 worker 回填给用量服务（查询 + 水位观测）与限流服务（停调标记）。
+func ProvideAccountQuotaWindowWorker(
+	repo AccountQuotaWindowHistoryRepository,
+	accountUsageService *AccountUsageService,
+	rateLimitService *RateLimitService,
+) *AccountQuotaWindowWorker {
+	worker := NewAccountQuotaWindowWorker(repo)
+	accountUsageService.SetQuotaWindowHistory(repo, worker)
+	rateLimitService.SetQuotaWindowWorker(worker)
+	worker.Start()
+	return worker
+}
+
 // ProvideScheduledTestService creates ScheduledTestService.
 func ProvideScheduledTestService(
 	planRepo ScheduledTestPlanRepository,
@@ -878,6 +892,7 @@ var ProviderSet = wire.NewSet(
 	ProvideIdempotencyCoordinator,
 	ProvideSystemOperationLockService,
 	ProvideIdempotencyCleanupService,
+	ProvideAccountQuotaWindowWorker,
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
 	NewGroupCapacityService,

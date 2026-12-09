@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -36,6 +37,9 @@ type RateLimitService struct {
 	// OpenAI Team 联动熔断的进程内去重：teamID → 去重窗口截止时间
 	openaiTeamLinkedMu     sync.Mutex
 	openaiTeamLinkedRecent map[string]time.Time
+
+	// quotaWindowWorker 记录阈值停调触发的周期（pause_triggered），由 wire 回填（原子发布），允许为 nil。
+	quotaWindowWorker atomic.Pointer[AccountQuotaWindowWorker]
 }
 
 type AccountRuntimeBlocker interface {
@@ -177,6 +181,8 @@ func (s *RateLimitService) ApplyAccountSchedulingThreshold(ctx context.Context, 
 		Until:            *decision.Until,
 		Now:              now,
 	})
+
+	s.quotaWindowWorker.Load().ObservePause(account, decision.Window, *decision.Until, decision.UsedPercent)
 
 	if accountHasSameSchedulingThresholdPause(account, *decision.Until, reason) {
 		return true

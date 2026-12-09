@@ -595,23 +595,20 @@ func (t *RoutingTrace) Diagnosis(reason string) *RoutingDiagnosis {
 	if reason == "" && (t.selectFailed || len(t.candidates) > 0) {
 		reason = t.dominantReasonLocked()
 	}
-	n := len(t.candidates)
-	if n > RoutingDiagnosisMaxCandidates {
-		n = RoutingDiagnosisMaxCandidates
-	}
-	candidates := make([]RoutingCandidate, 0, n)
-	for i := 0; i < n; i++ {
-		candidates = append(candidates, t.candidates[i].toCandidate())
+	traced := make([]RoutingCandidate, 0, len(t.candidates))
+	for _, rec := range t.candidates {
+		traced = append(traced, rec.toCandidate())
 	}
 	return &RoutingDiagnosis{
 		GroupID:    t.meta.GroupID,
 		GroupName:  t.meta.GroupName,
 		Model:      t.meta.Model,
 		PoolSize:   t.pool,
-		Candidates: candidates,
+		Candidates: traced[:minInt(len(traced), RoutingDiagnosisMaxCandidates)],
 		Attempts:   lastRoutingAttempts(t.attempts, RoutingDiagnosisMaxAttempts),
 		Reason:     reason,
 		Raw:        t.selectErr,
+		traced:     traced,
 	}
 }
 
@@ -665,6 +662,11 @@ func (t *RoutingTrace) Info() *RoutingInfo {
 	}
 
 	attempts := lastRoutingAttempts(t.attempts, RoutingInfoMaxAttempts)
+	// usage_logs 每条成功请求一行：上游错误原文（≤512B/次）只属于错误诊断，
+	// 这里不落；error_kind 是短枚举，保留以说明重试原因。attempts 是副本，可改。
+	for i := range attempts {
+		attempts[i].UpstreamMessage = ""
+	}
 	if t.inFlight {
 		inFlight := RoutingAttempt{
 			Attempt:     t.attemptCount,
@@ -750,16 +752,7 @@ func minInt(a, b int) int {
 }
 
 func truncateRoutingRaw(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= routingTraceRawMaxLen {
-		return s
-	}
-	cut := routingTraceRawMaxLen
-	// Avoid splitting a multi-byte rune.
-	for cut > 0 && (s[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return s[:cut]
+	return truncateRoutingText(s, routingTraceRawMaxLen)
 }
 
 // routingAccountRecoverAt returns when the account's active schedulability

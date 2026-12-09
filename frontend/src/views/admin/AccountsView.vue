@@ -366,6 +366,16 @@
               @account-updated="handleAccountUpdated"
               @usage-loaded="handleAccountUsageLoaded(row.id, $event)"
             />
+            <button
+              v-if="isQuotaWindowHistorySupported(row)"
+              type="button"
+              data-testid="account-quota-windows-link"
+              class="mt-1 inline-flex items-center gap-1 text-[11px] text-primary-600 transition-colors hover:text-primary-700 hover:underline dark:text-primary-400"
+              @click="handleViewQuotaWindows(row)"
+            >
+              <Icon name="chartBar" size="xs" />
+              {{ t('admin.accounts.quotaWindowHistory.entry') }}
+            </button>
           </template>
           <template #cell-proxy="{ row }">
             <div class="flex flex-col gap-1">
@@ -508,7 +518,7 @@
     />
     <AccountLoadDrawer :show="showLoad" :account="loadAcc" @close="closeLoadDrawer" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @usage="handleViewUsage" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @usage="handleViewUsage" @quota-windows="handleViewQuotaWindows" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -577,6 +587,7 @@ import AccountTableFilters from '@/components/admin/account/AccountTableFilters.
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import OpenAICreditsBarChart from '@/components/account/OpenAICreditsBarChart.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
+import { isQuotaWindowHistorySupported, quotaWindowRoute } from '@/features/quota-window-history/entry'
 import ImportDataModal from '@/components/admin/account/ImportDataModal.vue'
 import ReAuthAccountModal from '@/components/admin/account/ReAuthAccountModal.vue'
 import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
@@ -2513,6 +2524,10 @@ const handleViewStats = (a: Account) => { statsAcc.value = a; showStats.value = 
 // 「查看用量」：跳到使用记录页并按该账号筛选（UsageView 读 ?account_id 并回填账号名）
 const handleViewUsage = (a: Account) => {
   void router.push({ path: '/admin/usage', query: { account_id: String(a.id) } })
+}
+// 「周期明细」：5h / 7d 窗口逐期用量与满额折算对比
+const handleViewQuotaWindows = (a: Account) => {
+  void router.push(quotaWindowRoute(a.id))
 }
 const handleSchedule = async (a: Account) => {
   scheduleAcc.value = a

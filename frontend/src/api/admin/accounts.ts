@@ -30,7 +30,9 @@ import type {
   OllamaCloudUsageState,
   BatchAccountDiagnosticsResponse,
   ClearAccountRuntimeBlocksRequest,
-  ClearAccountRuntimeBlocksResponse
+  ClearAccountRuntimeBlocksResponse,
+  QuotaWindowHistoryQuery,
+  QuotaWindowHistoryResponse
 } from '@/types'
 
 export type {
@@ -427,6 +429,21 @@ export async function getStats(id: number, days: number = 30): Promise<AccountUs
   const { data } = await apiClient.get<AccountUsageStatsResponse>(`/admin/accounts/${id}/stats`, {
     params: { days }
   })
+  return data
+}
+
+/**
+ * 账号 5h / 7d 周期历史（含当前期实时合并、按模型明细与满额折算估算）
+ * GET /admin/accounts/:id/quota-window-history?window_type=5h|7d&limit=1..100
+ */
+export async function getQuotaWindowHistory(
+  id: number,
+  query: QuotaWindowHistoryQuery = {}
+): Promise<QuotaWindowHistoryResponse> {
+  const { data } = await apiClient.get<QuotaWindowHistoryResponse>(
+    `/admin/accounts/${id}/quota-window-history`,
+    { params: query }
+  )
   return data
 }
 
@@ -1181,6 +1198,7 @@ export const accountsAPI = {
   refreshCredentials,
   applyOAuthCredentials,
   getStats,
+  getQuotaWindowHistory,
   clearError,
   getUsage,
   getBatchUsage,

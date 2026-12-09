@@ -59,7 +59,15 @@ export default {
       grok_team_model_rate_limit: 'Grok 团队在该模型上限流',
       grok_model_quota_block: 'Grok 该模型额度不足',
       selection_order_empty: '调度顺序里没有候选',
-      selection_order_exhausted: '候选都排到上限了'
+      selection_order_exhausted: '候选都排到上限了',
+      account_status_error: '账号都处于异常状态',
+      account_disabled: '账号都被停用',
+      temp_unschedulable: '账号都在临时停调',
+      rate_limited: '账号都在限流冷却',
+      overloaded: '账号都在过载冷却',
+      concurrency_full: '账号并发都满了',
+      not_evaluated: '账号正常，本次选号未评估',
+      not_selected: '账号合格，按负载 / 优先级未轮到'
     },
     // 单个账号层面的原因（「为什么没选它」）
     candidateReasons: {
@@ -89,7 +97,15 @@ export default {
       grok_team_model_rate_limit: 'Grok 团队对这个模型限流中',
       grok_model_quota_block: '这个 Grok 模型额度不够',
       selection_order_empty: '调度顺序里没有候选',
-      selection_order_exhausted: '候选都排到上限了'
+      selection_order_exhausted: '候选都排到上限了',
+      account_status_error: '账号状态异常（status=error）',
+      account_disabled: '账号已停用',
+      temp_unschedulable: '临时停调中',
+      rate_limited: '限流冷却中',
+      overloaded: '上游过载冷却中',
+      concurrency_full: '并发已满',
+      not_evaluated: '状态正常，本次选号没评估到它（粘性会话或候选过多）',
+      not_selected: '合格，按负载 / 优先级没轮到'
     },
     diagnosis: {
       title: '选号经过',

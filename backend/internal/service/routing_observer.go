@@ -122,6 +122,12 @@ type RoutingAttempt struct {
 	StatusCode  int    `json:"status_code"` // 0 = network error / no response
 	DurationMs  int64  `json:"duration_ms"`
 	Next        string `json:"next,omitempty"` // same_account | switch | give_up; empty when it succeeded
+	// ErrorKind classifies a failed attempt: rate_limit | upstream_error |
+	// network | timeout. Empty for successful attempts.
+	ErrorKind string `json:"error_kind,omitempty"`
+	// UpstreamMessage is the upstream error text, truncated to
+	// RoutingAttemptMessageMaxLen bytes.
+	UpstreamMessage string `json:"upstream_message,omitempty"`
 }
 
 // RoutingDiagnosis explains a request that ended without a usable account
@@ -135,6 +141,45 @@ type RoutingDiagnosis struct {
 	Attempts   []RoutingAttempt   `json:"attempts,omitempty"`
 	Reason     string             `json:"reason,omitempty"` // dominant reason code, same as ops_error_logs.error_reason
 	Raw        string             `json:"raw,omitempty"`    // original scheduler error text
+
+	// Summary / GroupAccounts snapshot every member of the group, including
+	// accounts that never entered the candidate pool. Filled asynchronously by
+	// the ops error writer (see routing_group_snapshot.go); nil on old rows.
+	Summary       *RoutingGroupSummary  `json:"summary,omitempty"`
+	GroupAccounts []RoutingGroupAccount `json:"group_accounts,omitempty"`
+	// GroupAccountsPartial: 同一分组短时间内已存过完整快照，本条 group_accounts
+	// 只保留没能承接请求的账号（tried / rejected / not_in_pool），summary 仍是全量。
+	GroupAccountsPartial bool `json:"group_accounts_partial,omitempty"`
+
+	// traced holds every candidate the trace recorded (Candidates is capped
+	// for storage); the group snapshot reads it. Never persisted.
+	traced []RoutingCandidate
+}
+
+// allCandidates returns every traced candidate; Candidates when the
+// diagnosis was not built by a trace (decoded rows, tests).
+func (d *RoutingDiagnosis) allCandidates() []RoutingCandidate {
+	if d.traced != nil {
+		return d.traced
+	}
+	return d.Candidates
+}
+
+// EstimatedBytes approximates the in-memory / JSON size of d for ops queue
+// byte accounting without marshalling it. Counts every traced candidate:
+// Candidates is only a capped view of the same backing array.
+func (d *RoutingDiagnosis) EstimatedBytes() int {
+	if d == nil {
+		return 0
+	}
+	size := 128 + len(d.GroupName) + len(d.Model) + len(d.Reason) + len(d.Raw)
+	for _, c := range d.allCandidates() {
+		size += 192 + len(c.AccountName) + len(c.Reason)
+	}
+	for _, a := range d.Attempts {
+		size += 128 + len(a.AccountName) + len(a.UpstreamMessage)
+	}
+	return size
 }
 
 // RoutingInfo explains how a successful request picked its account

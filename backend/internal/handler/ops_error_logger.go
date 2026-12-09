@@ -419,7 +419,7 @@ func estimateOpsErrorLogJobBytes(entry *service.OpsInsertErrorLogInput) int64 {
 	if entry.UpstreamErrorsJSON != nil {
 		size += len(*entry.UpstreamErrorsJSON)
 	}
-	size += estimateRoutingDiagnosisBytes(entry.RoutingDiagnosis)
+	size += entry.RoutingDiagnosis.EstimatedBytes()
 	return int64(size)
 }
 

@@ -81,6 +81,11 @@ type OpsService struct {
 	// 立即同步到调度热路径读取的内存缓存，避免下次请求才能感知新值。
 	quotaAutoPauseSink func(OpsOpenAIAccountQuotaAutoPauseSettings)
 
+	// routingGroupCache 缓存失败请求分组快照用到的分组成员（秒级 TTL）。
+	routingGroupCache routingGroupAccountsCache
+	// routingSnapshotGate 限制同一分组 30 秒内只落一份完整 group_accounts。
+	routingSnapshotGate routingGroupSnapshotGate
+
 	// Published snapshots are immutable. Gateway reads are lock-free; the mutex
 	// only serializes startup and administrative updates.
 	runtimeSettings   atomic.Pointer[opsRuntimeSettingsSnapshot]
@@ -425,6 +430,7 @@ func (s *OpsService) RecordError(ctx context.Context, entry *OpsInsertErrorLogIn
 	if !ok {
 		return nil
 	}
+	s.attachRoutingGroupSnapshots(ctx, []*OpsInsertErrorLogInput{prepared})
 
 	if _, err := s.opsRepo.InsertErrorLog(ctx, prepared); err != nil {
 		// Never bubble up to gateway; best-effort logging.
@@ -452,6 +458,7 @@ func (s *OpsService) RecordErrorBatch(ctx context.Context, entries []*OpsInsertE
 	if len(prepared) == 0 {
 		return nil
 	}
+	s.attachRoutingGroupSnapshots(ctx, prepared)
 	if len(prepared) == 1 {
 		_, err := s.opsRepo.InsertErrorLog(ctx, prepared[0])
 		if err != nil {
@@ -641,7 +648,7 @@ func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter
 		log.Printf("[Ops] GetErrorLogs failed: %v", err)
 		return nil, err
 	}
-
+	attachOpsErrorAttributions(result)
 	return result, nil
 }
 
@@ -742,6 +749,7 @@ func (s *OpsService) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLo
 		}
 		return nil, infraerrors.InternalServer("OPS_ERROR_LOAD_FAILED", "Failed to load ops error log").WithCause(err)
 	}
+	attachOpsErrorDetailAttribution(detail)
 	return detail, nil
 }
 

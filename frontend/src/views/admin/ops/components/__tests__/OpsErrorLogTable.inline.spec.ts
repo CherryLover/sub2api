@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 
@@ -6,6 +6,17 @@ import zh from '@/i18n/locales/zh'
 import OpsErrorLogTable from '../OpsErrorLogTable.vue'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import { diagnosisFixture } from '@/components/admin/usage/__tests__/routingFixtures'
+
+// 行内展开会拉详情补全原始响应；这里只验证表格行为，详情一律失败、停在列表数据上
+vi.mock('@/api/admin/ops', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/admin/ops')>()),
+  getRequestErrorDetail: vi.fn().mockRejectedValue(new Error('offline')),
+}))
+
+vi.mock('@/composables/useClipboard', async () => {
+  const { ref } = await import('vue')
+  return { useClipboard: () => ({ copied: ref(false), copyToClipboard: vi.fn() }) }
+})
 
 const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh } })
 
@@ -56,7 +67,10 @@ describe('OpsErrorLogTable inline routing diagnosis', () => {
 
     await toggles[0].trigger('click')
     expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(1)
-    expect(wrapper.find('[data-test="routing-matrix"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="routing-accounts"]').exists()).toBe(true)
+    // 统一归因区固定在展开区顶部：旧数据按 phase=routing 推断为网关选号失败
+    expect(wrapper.get('[data-test="error-attribution"]').attributes('data-category')).toBe('gateway_no_account')
+    expect(wrapper.get('[data-test="attribution-category"]').text()).toBe('网关选号失败')
     expect(wrapper.findAll('[data-test="routing-toggle"]')[0].text()).toContain('收起')
 
     await wrapper.findAll('[data-test="routing-toggle"]')[1].trigger('click')
@@ -65,7 +79,7 @@ describe('OpsErrorLogTable inline routing diagnosis', () => {
 
     await wrapper.findAll('[data-test="routing-toggle"]')[0].trigger('click')
     expect(wrapper.findAll('[data-test="expanded-row"]')).toHaveLength(1)
-    expect(wrapper.find('[data-test="routing-matrix"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="routing-accounts"]').exists()).toBe(false)
   })
 
   it('does not open the detail modal on row click in inline mode', async () => {

@@ -59,7 +59,15 @@ export default {
       grok_team_model_rate_limit: 'Grok team rate limited for the model',
       grok_model_quota_block: 'Grok model quota exhausted',
       selection_order_empty: 'No candidates in scheduling order',
-      selection_order_exhausted: 'All candidates reached their limit'
+      selection_order_exhausted: 'All candidates reached their limit',
+      account_status_error: 'Accounts are in error status',
+      account_disabled: 'Accounts are disabled',
+      temp_unschedulable: 'Accounts temporarily unschedulable',
+      rate_limited: 'Accounts rate limited',
+      overloaded: 'Accounts overloaded',
+      concurrency_full: 'Account concurrency full',
+      not_evaluated: 'Accounts healthy, not evaluated this time',
+      not_selected: 'Eligible, not picked by load / priority'
     },
     candidateReasons: {
       model_not_supported: '{model} is not in its model list',
@@ -88,7 +96,15 @@ export default {
       grok_team_model_rate_limit: 'Grok team is rate limited for this model',
       grok_model_quota_block: 'This Grok model quota is insufficient',
       selection_order_empty: 'No candidates in the scheduling order',
-      selection_order_exhausted: 'All candidates reached their limit'
+      selection_order_exhausted: 'All candidates reached their limit',
+      account_status_error: 'Account status is error',
+      account_disabled: 'Account disabled',
+      temp_unschedulable: 'Temporarily unschedulable',
+      rate_limited: 'Rate limited, cooling down',
+      overloaded: 'Upstream overloaded, cooling down',
+      concurrency_full: 'Concurrency full',
+      not_evaluated: 'Healthy, but not evaluated in this selection (sticky session or too many candidates)',
+      not_selected: 'Eligible, not picked by load / priority'
     },
     diagnosis: {
       title: 'Routing trace',

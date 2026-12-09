@@ -278,6 +278,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/accounts/:id(\\d+)/quota-windows',
+    name: 'AdminAccountQuotaWindows',
+    component: () => import('@/features/quota-window-history/QuotaWindowHistoryView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Quota Windows',
+      titleKey: 'admin.accounts.quotaWindowHistory.title',
+      descriptionKey: 'admin.accounts.quotaWindowHistory.description'
+    }
+  },
+  {
     path: '/admin/model-availability',
     name: 'AdminModelAvailability',
     component: () => import('@/views/admin/ModelAvailabilityView.vue'),
