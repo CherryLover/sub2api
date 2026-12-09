@@ -147,10 +147,39 @@ type RoutingDiagnosis struct {
 	// the ops error writer (see routing_group_snapshot.go); nil on old rows.
 	Summary       *RoutingGroupSummary  `json:"summary,omitempty"`
 	GroupAccounts []RoutingGroupAccount `json:"group_accounts,omitempty"`
+	// GroupAccountsPartial: 同一分组短时间内已存过完整快照，本条 group_accounts
+	// 只保留没能承接请求的账号（tried / rejected / not_in_pool），summary 仍是全量。
+	GroupAccountsPartial bool `json:"group_accounts_partial,omitempty"`
 
 	// traced holds every candidate the trace recorded (Candidates is capped
 	// for storage); the group snapshot reads it. Never persisted.
 	traced []RoutingCandidate
+}
+
+// allCandidates returns every traced candidate; Candidates when the
+// diagnosis was not built by a trace (decoded rows, tests).
+func (d *RoutingDiagnosis) allCandidates() []RoutingCandidate {
+	if d.traced != nil {
+		return d.traced
+	}
+	return d.Candidates
+}
+
+// EstimatedBytes approximates the in-memory / JSON size of d for ops queue
+// byte accounting without marshalling it. Counts every traced candidate:
+// Candidates is only a capped view of the same backing array.
+func (d *RoutingDiagnosis) EstimatedBytes() int {
+	if d == nil {
+		return 0
+	}
+	size := 128 + len(d.GroupName) + len(d.Model) + len(d.Reason) + len(d.Raw)
+	for _, c := range d.allCandidates() {
+		size += 192 + len(c.AccountName) + len(c.Reason)
+	}
+	for _, a := range d.Attempts {
+		size += 128 + len(a.AccountName) + len(a.UpstreamMessage)
+	}
+	return size
 }
 
 // RoutingInfo explains how a successful request picked its account

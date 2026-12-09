@@ -51,6 +51,26 @@ func TestComputeOpsErrorAttributionRules(t *testing.T) {
 			wantCategory: OpsAttributionClientError, wantRule: "invalid_request",
 		},
 		{
+			name:         "upstream 413 passed through is client fault",
+			log:          OpsErrorLog{Phase: "upstream", Raw: OpsErrorRawFields{ClientStatusCode: 413, UpstreamStatusCode: opsAttrIntPtr(413)}},
+			wantCategory: OpsAttributionClientError, wantRule: "request_too_large",
+		},
+		{
+			name:         "upstream 422 passed through is client fault",
+			log:          OpsErrorLog{Phase: "account_auth", Raw: OpsErrorRawFields{ClientStatusCode: 422, UpstreamStatusCode: opsAttrIntPtr(422)}},
+			wantCategory: OpsAttributionClientError, wantRule: "invalid_request",
+		},
+		{
+			name:         "provider owned 400 without phase is client fault",
+			log:          OpsErrorLog{Phase: "internal", Owner: "provider", Raw: OpsErrorRawFields{ClientStatusCode: 502, UpstreamStatusCode: opsAttrIntPtr(400)}},
+			wantCategory: OpsAttributionClientError, wantRule: "invalid_request",
+		},
+		{
+			name:         "gateway auth 401 with stale upstream status stays client fault",
+			log:          OpsErrorLog{Phase: "auth", Owner: "client", Raw: OpsErrorRawFields{ClientStatusCode: 401, UpstreamStatusCode: opsAttrIntPtr(401)}},
+			wantCategory: OpsAttributionClientError, wantRule: "unauthorized",
+		},
+		{
 			name:         "historical row falls back to status_code",
 			log:          OpsErrorLog{Phase: "request", StatusCode: 404},
 			wantCategory: OpsAttributionClientError, wantRule: "not_found",
@@ -151,7 +171,38 @@ func TestComputeOpsErrorAttributionRules(t *testing.T) {
 		{
 			name:         "upstream 401 hidden behind 502",
 			log:          OpsErrorLog{Phase: "upstream", Raw: OpsErrorRawFields{ClientStatusCode: 502, UpstreamStatusCode: opsAttrIntPtr(401)}},
+			wantCategory: OpsAttributionUpstreamError, wantRule: "upstream_auth",
+		},
+		// 上游 4xx 原样透传给客户端：账号 / 上游问题，不能算客户端的错。
+		{
+			name:         "upstream 401 passed through",
+			log:          OpsErrorLog{Phase: "upstream", Owner: "provider", Raw: OpsErrorRawFields{ClientStatusCode: 401, UpstreamStatusCode: opsAttrIntPtr(401)}},
+			wantCategory: OpsAttributionUpstreamError, wantRule: "upstream_auth",
+		},
+		{
+			name:         "upstream 403 passed through in account_auth phase",
+			log:          OpsErrorLog{Phase: "account_auth", Raw: OpsErrorRawFields{ClientStatusCode: 403, UpstreamStatusCode: opsAttrIntPtr(403)}},
+			wantCategory: OpsAttributionUpstreamError, wantRule: "upstream_auth",
+		},
+		{
+			name:         "upstream 402 passed through",
+			log:          OpsErrorLog{Phase: "upstream", Raw: OpsErrorRawFields{ClientStatusCode: 402, UpstreamStatusCode: opsAttrIntPtr(402)}},
+			wantCategory: OpsAttributionUpstreamError, wantRule: "upstream_payment_required",
+		},
+		{
+			name:         "upstream 404 passed through",
+			log:          OpsErrorLog{Phase: "upstream", Owner: "provider", Raw: OpsErrorRawFields{ClientStatusCode: 404, UpstreamStatusCode: opsAttrIntPtr(404)}},
+			wantCategory: OpsAttributionUpstreamError, wantRule: "upstream_not_found",
+		},
+		{
+			name:         "upstream 409 passed through falls back to class",
+			log:          OpsErrorLog{Phase: "upstream", Raw: OpsErrorRawFields{ClientStatusCode: 409, UpstreamStatusCode: opsAttrIntPtr(409)}},
 			wantCategory: OpsAttributionUpstreamError, wantRule: "upstream_4xx",
+		},
+		{
+			name:         "provider owned 401 without phase",
+			log:          OpsErrorLog{Phase: "internal", Owner: "provider", Raw: OpsErrorRawFields{ClientStatusCode: 401, UpstreamStatusCode: opsAttrIntPtr(401)}},
+			wantCategory: OpsAttributionUpstreamError, wantRule: "upstream_auth",
 		},
 		{
 			name:         "upstream phase without status",
@@ -229,10 +280,6 @@ func TestComputeOpsErrorAttributionEdges(t *testing.T) {
 }
 
 func TestOpsErrorAttributionRawResponseSources(t *testing.T) {
-	row := &OpsErrorLog{Message: "msg", Raw: OpsErrorRawFields{UpstreamErrorMessage: "upstream msg"}}
-	require.Equal(t, "upstream msg", opsListRawResponse(row))
-	require.Equal(t, "msg", opsListRawResponse(&OpsErrorLog{Message: "msg"}))
-
 	detail := &OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{Message: "msg"}, ErrorBody: "body", UpstreamErrorDetail: "detail"}
 	require.Equal(t, "detail", opsDetailRawResponse(detail))
 	detail.UpstreamErrorDetail = "  "
@@ -257,9 +304,10 @@ func TestAttachOpsErrorAttributionsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &shape))
 	attribution, ok := shape["attribution"].(map[string]any)
 	require.True(t, ok)
-	for _, key := range []string{"category", "rule", "client_status", "upstream_status", "summary", "raw_response"} {
+	for _, key := range []string{"category", "rule", "client_status", "upstream_status", "summary"} {
 		require.Contains(t, attribution, key)
 	}
+	require.NotContains(t, attribution, "raw_response", "list rows leave raw_response to the detail endpoint")
 	require.NotContains(t, shape, "Raw")
 
 	detail := &OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{Phase: "upstream"}, UpstreamStatusCode: opsAttrIntPtr(502), ErrorBody: "bad gateway"}

@@ -12,13 +12,26 @@ import (
 	"time"
 )
 
+// quotaWindowDeps 是 wire 回填的周期历史依赖，作为一个不可变快照整体原子发布。
+type quotaWindowDeps struct {
+	repo   AccountQuotaWindowHistoryRepository
+	worker *AccountQuotaWindowWorker
+}
+
 // SetQuotaWindowHistory 注入周期历史仓储与 worker（由 wire 在 worker 构造时回填，允许为 nil）。
 func (s *AccountUsageService) SetQuotaWindowHistory(repo AccountQuotaWindowHistoryRepository, worker *AccountQuotaWindowWorker) {
 	if s == nil {
 		return
 	}
-	s.quotaWindowRepo = repo
-	s.quotaWindowWorker = worker
+	s.quotaWindow.Store(&quotaWindowDeps{repo: repo, worker: worker})
+}
+
+// loadQuotaWindowDeps 返回当前依赖快照；未回填时为零值（功能关闭）。
+func (s *AccountUsageService) loadQuotaWindowDeps() quotaWindowDeps {
+	if d := s.quotaWindow.Load(); d != nil {
+		return *d
+	}
+	return quotaWindowDeps{}
 }
 
 // SetQuotaWindowWorker 注入周期历史 worker，用于阈值停调时记录 pause_triggered（允许为 nil）。
@@ -26,15 +39,16 @@ func (s *RateLimitService) SetQuotaWindowWorker(worker *AccountQuotaWindowWorker
 	if s == nil {
 		return
 	}
-	s.quotaWindowWorker = worker
+	s.quotaWindowWorker.Store(worker)
 }
 
 // observeQuotaWindows 把账号当前 5h/7d 水位投递给周期历史 worker，绝不阻塞调用方。
 func (s *AccountUsageService) observeQuotaWindows(account *Account, usage *UsageInfo) {
-	if s == nil || s.quotaWindowWorker == nil {
+	if s == nil {
 		return
 	}
-	s.quotaWindowWorker.Enqueue(buildQuotaWindowObservations(account, usage, time.Now().UTC())...)
+	// Enqueue 对 nil worker 是空操作。
+	s.loadQuotaWindowDeps().worker.Enqueue(buildQuotaWindowObservations(account, usage, time.Now().UTC())...)
 }
 
 // ObservePause 记录一次阈值停调：标记该期 pause_triggered 并刷新水位。

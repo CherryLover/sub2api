@@ -14,12 +14,19 @@ import (
 // 同一批里同一分组只取一次账号；再叠一层秒级 TTL 缓存，兜住整组故障时的
 // 错误风暴。缓存里的 Account 只读不碰：Account 带惰性缓存字段，每批先拷贝
 // 再交给诊断，避免跨协程数据竞争。
+//
+// 存储降载：同一分组 30 秒内只存一份完整 group_accounts，其余条目只留
+// summary + 没能承接的账号（见 trimRoutingGroupSnapshot），错误风暴时
+// 不再每行重复写 200 个健康账号。
 // ============================================================================
 
 const (
 	routingGroupSnapshotTimeout  = 2 * time.Second
 	routingGroupAccountsCacheTTL = 2 * time.Second
 	routingGroupAccountsCacheMax = 256
+
+	routingGroupFullSnapshotInterval  = 30 * time.Second
+	routingGroupFullSnapshotMaxGroups = 1024
 )
 
 type routingGroupAccountsEntry struct {
@@ -53,6 +60,28 @@ func (c *routingGroupAccountsCache) put(groupID int64, accounts []Account, now t
 	c.entries[groupID] = routingGroupAccountsEntry{at: now, accounts: accounts}
 }
 
+// routingGroupSnapshotGate lets one full snapshot per group through each
+// interval; the zero value is ready to use.
+type routingGroupSnapshotGate struct {
+	mu   sync.Mutex
+	last map[int64]time.Time
+}
+
+// allowFull reports whether groupID may store a full snapshot now, and
+// records the grant. Bounded: the map is reset once it reaches the cap.
+func (g *routingGroupSnapshotGate) allowFull(groupID int64, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if at, ok := g.last[groupID]; ok && now.Sub(at) < routingGroupFullSnapshotInterval {
+		return false
+	}
+	if g.last == nil || len(g.last) >= routingGroupFullSnapshotMaxGroups {
+		g.last = make(map[int64]time.Time)
+	}
+	g.last[groupID] = now
+	return true
+}
+
 // attachRoutingGroupSnapshots adds the group-wide account snapshot to every
 // entry carrying a routing diagnosis. Best effort: failures leave it nil.
 func (s *OpsService) attachRoutingGroupSnapshots(ctx context.Context, entries []*OpsInsertErrorLogInput) {
@@ -73,7 +102,17 @@ func (s *OpsService) attachRoutingGroupSnapshots(ctx context.Context, entries []
 			members[d.GroupID] = group
 		}
 		attachRoutingGroupSnapshot(d, group, e.Platform)
+		s.throttleRoutingGroupSnapshot(d, time.Now())
 	}
+}
+
+// throttleRoutingGroupSnapshot trims d to a partial snapshot unless it is the
+// first full one for its group within the interval.
+func (s *OpsService) throttleRoutingGroupSnapshot(d *RoutingDiagnosis, now time.Time) {
+	if d.GroupAccounts == nil || s.routingSnapshotGate.allowFull(d.GroupID, now) {
+		return
+	}
+	trimRoutingGroupSnapshot(d)
 }
 
 func routingDiagnosisNeedingSnapshot(e *OpsInsertErrorLogInput) *RoutingDiagnosis {

@@ -92,12 +92,16 @@ const updateQuotaWindowSnapshotSQL = `
 		updated_at = NOW()
 	WHERE id = $11 AND status = 'active'`
 
-const listActiveQuotaWindowHistorySQL = `
+// listDueQuotaWindowHistorySQL 只扫已到期的 active 行，命中部分索引
+// idx_account_quota_window_history_active (status, window_end) WHERE status = 'active'；
+// (window_end, id) 键集游标保证封存失败的行不会挡住后面的记录。
+const listDueQuotaWindowHistorySQL = `
 	SELECT` + quotaWindowHistoryColumns + `
 	FROM account_quota_window_history
-	WHERE status = 'active' AND id > $1
-	ORDER BY id ASC
-	LIMIT $2`
+	WHERE status = 'active' AND window_end <= $1::timestamptz
+	  AND (window_end, id) > ($2::timestamptz, $3::bigint)
+	ORDER BY window_end ASC, id ASC
+	LIMIT $4`
 
 const listAccountQuotaWindowHistorySQL = `
 	SELECT` + quotaWindowHistoryColumns + `
@@ -163,11 +167,11 @@ func (r *accountQuotaWindowHistoryRepository) UpdateAccountQuotaWindowSnapshot(c
 	return err
 }
 
-func (r *accountQuotaWindowHistoryRepository) ListActiveQuotaWindowHistory(ctx context.Context, afterID int64, limit int) ([]service.AccountQuotaWindowHistoryRecord, error) {
+func (r *accountQuotaWindowHistoryRepository) ListDueQuotaWindowHistory(ctx context.Context, dueBefore time.Time, after service.QuotaWindowCursor, limit int) ([]service.AccountQuotaWindowHistoryRecord, error) {
 	if limit <= 0 {
 		return []service.AccountQuotaWindowHistoryRecord{}, nil
 	}
-	return r.queryHistory(ctx, listActiveQuotaWindowHistorySQL, afterID, limit)
+	return r.queryHistory(ctx, listDueQuotaWindowHistorySQL, dueBefore.UTC(), after.WindowEnd.UTC(), after.ID, limit)
 }
 
 func (r *accountQuotaWindowHistoryRepository) ListAccountQuotaWindowHistory(ctx context.Context, accountID int64, windowType string, limit int) ([]service.AccountQuotaWindowHistoryRecord, error) {

@@ -132,6 +132,26 @@ func attachRoutingGroupSnapshot(d *RoutingDiagnosis, members []routingGroupMembe
 	d.GroupAccounts = accounts[:minInt(len(accounts), RoutingGroupSnapshotMaxAccounts)]
 }
 
+// routingPartialSnapshotStages are the rows a partial snapshot keeps: members
+// that could not serve and carry a reason worth showing.
+var routingPartialSnapshotStages = map[string]bool{
+	RoutingStageTried:     true,
+	RoutingStageRejected:  true,
+	RoutingStageNotInPool: true,
+}
+
+// trimRoutingGroupSnapshot keeps only unhealthy members; Summary stays full.
+func trimRoutingGroupSnapshot(d *RoutingDiagnosis) {
+	kept := make([]RoutingGroupAccount, 0, len(d.GroupAccounts))
+	for _, a := range d.GroupAccounts {
+		if routingPartialSnapshotStages[a.Stage] {
+			kept = append(kept, a)
+		}
+	}
+	d.GroupAccounts = kept
+	d.GroupAccountsPartial = true
+}
+
 func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupIndex {
 	idx := routingGroupIndex{
 		candidates: make(map[int64]RoutingCandidate),
@@ -140,11 +160,7 @@ func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupInde
 		model:      d.Model,
 		platform:   platform,
 	}
-	traced := d.traced
-	if traced == nil {
-		traced = d.Candidates
-	}
-	for _, c := range traced {
+	for _, c := range d.allCandidates() {
 		idx.candidates[c.AccountID] = c
 	}
 	for _, a := range d.Attempts {

@@ -213,6 +213,10 @@ func opsDecodeRoutingDiagnosis(raw sql.NullString) *service.RoutingDiagnosis {
 	return &d
 }
 
+// opsListRoutingDiagnosisExpr 列表只取诊断摘要：group_accounts（分组全量快照，
+// 最多 200 行）在 SQL 层就剔除，不出库、不解码；展开时走详情接口取完整快照。
+const opsListRoutingDiagnosisExpr = `(e.routing_diagnosis - 'group_accounts')::text`
+
 const opsErrorVisibleMessageExpr = `CASE
   WHEN COALESCE(e.error_message, '') LIKE 'Recovered upstream error %'
     THEN REGEXP_REPLACE(e.error_message, $re$^Recovered upstream error [0-9]+:\s*$re$, '')
@@ -416,7 +420,7 @@ SELECT
   COALESCE(ak.name, ''),
   ak.deleted_at,
   e.request_body_bytes,
-  e.routing_diagnosis::text,
+  ` + opsListRoutingDiagnosisExpr + `,
   COALESCE(e.status_code, 0),
   e.upstream_status_code,
   COALESCE(e.error_reason, ''),

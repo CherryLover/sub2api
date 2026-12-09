@@ -118,6 +118,12 @@ type AccountQuotaWindowHistoryResult struct {
 	Items            []AccountQuotaWindowHistoryRecord `json:"items"`
 }
 
+// QuotaWindowCursor 是封存扫描的键集游标；零值表示从头开始。
+type QuotaWindowCursor struct {
+	WindowEnd time.Time
+	ID        int64
+}
+
 // AccountQuotaWindowHistoryRepository 周期历史表 + usage_logs 聚合的数据访问契约。
 type AccountQuotaWindowHistoryRepository interface {
 	// UpsertAccountQuotaWindowObservation 按 (account_id, window_type, window_end±容忍度) 幂等写入水位；
@@ -125,8 +131,9 @@ type AccountQuotaWindowHistoryRepository interface {
 	UpsertAccountQuotaWindowObservation(ctx context.Context, obs AccountQuotaWindowObservation) error
 	// UpdateAccountQuotaWindowSnapshot 回写聚合快照，Settle=true 时同时封存；仅作用于 active 记录。
 	UpdateAccountQuotaWindowSnapshot(ctx context.Context, update AccountQuotaWindowSnapshotUpdate) error
-	// ListActiveQuotaWindowHistory 以 id 游标分页列出 active 记录（id > afterID，升序）。
-	ListActiveQuotaWindowHistory(ctx context.Context, afterID int64, limit int) ([]AccountQuotaWindowHistoryRecord, error)
+	// ListDueQuotaWindowHistory 列出 window_end <= dueBefore 的 active 记录，
+	// 按 (window_end, id) 升序、严格位于 after 之后（键集游标）。
+	ListDueQuotaWindowHistory(ctx context.Context, dueBefore time.Time, after QuotaWindowCursor, limit int) ([]AccountQuotaWindowHistoryRecord, error)
 	// ListAccountQuotaWindowHistory 列出账号历史（windowType 为空表示全部），按 window_end 降序。
 	ListAccountQuotaWindowHistory(ctx context.Context, accountID int64, windowType string, limit int) ([]AccountQuotaWindowHistoryRecord, error)
 	// GetAccountWindowModelBreakdown 聚合 usage_logs 中 [startTime, endTime) 的按模型用量。

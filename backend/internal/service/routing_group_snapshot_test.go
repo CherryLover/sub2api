@@ -235,6 +235,10 @@ func TestOpsServiceAttachRoutingGroupSnapshots(t *testing.T) {
 	require.Nil(t, entries[3].RoutingDiagnosis.GroupAccounts)
 	require.Empty(t, prefilled.RoutingDiagnosis.GroupAccounts)
 	require.Equal(t, RoutingReasonNotEvaluated, entries[0].RoutingDiagnosis.GroupAccounts[0].Reason)
+	require.False(t, entries[0].RoutingDiagnosis.GroupAccountsPartial, "first entry of a group stores the full snapshot")
+	require.True(t, entries[1].RoutingDiagnosis.GroupAccountsPartial, "same group within the interval is trimmed")
+	require.False(t, entries[2].RoutingDiagnosis.GroupAccountsPartial, "gate is per group")
+	require.False(t, prefilled.RoutingDiagnosis.GroupAccountsPartial)
 
 	svc.attachRoutingGroupSnapshots(context.Background(), []*OpsInsertErrorLogInput{entry(1)})
 	require.Equal(t, 1, repo.calls[1], "fresh cache serves the next batch")
@@ -263,4 +267,61 @@ func TestRoutingGroupAccountsCacheExpiry(t *testing.T) {
 	require.Len(t, got, 1)
 	_, ok = c.get(1, now.Add(routingGroupAccountsCacheTTL+time.Millisecond))
 	require.False(t, ok)
+}
+
+func TestTrimRoutingGroupSnapshotKeepsUnhealthyRows(t *testing.T) {
+	d := &RoutingDiagnosis{
+		Summary: &RoutingGroupSummary{Total: 5},
+		GroupAccounts: []RoutingGroupAccount{
+			{AccountID: 1, Stage: RoutingStageChosen},
+			{AccountID: 2, Stage: RoutingStageTried},
+			{AccountID: 3, Stage: RoutingStageEligible},
+			{AccountID: 4, Stage: RoutingStageRejected},
+			{AccountID: 5, Stage: RoutingStageNotInPool},
+		},
+	}
+	trimRoutingGroupSnapshot(d)
+	require.True(t, d.GroupAccountsPartial)
+	require.Equal(t, 5, d.Summary.Total, "summary stays full")
+	ids := make([]int64, 0, len(d.GroupAccounts))
+	for _, a := range d.GroupAccounts {
+		ids = append(ids, a.AccountID)
+	}
+	require.Equal(t, []int64{2, 4, 5}, ids)
+
+	healthy := &RoutingDiagnosis{GroupAccounts: []RoutingGroupAccount{{AccountID: 1, Stage: RoutingStageEligible}}}
+	trimRoutingGroupSnapshot(healthy)
+	raw, err := json.Marshal(healthy)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), `"group_accounts":`)
+	require.Contains(t, string(raw), `"group_accounts_partial":true`)
+}
+
+func TestRoutingGroupSnapshotGateInterval(t *testing.T) {
+	var g routingGroupSnapshotGate
+	now := time.Now()
+	require.True(t, g.allowFull(1, now))
+	require.False(t, g.allowFull(1, now.Add(routingGroupFullSnapshotInterval-time.Millisecond)))
+	require.True(t, g.allowFull(2, now), "gate is per group")
+	require.True(t, g.allowFull(1, now.Add(routingGroupFullSnapshotInterval)))
+}
+
+func TestRoutingGroupSnapshotGateIsBounded(t *testing.T) {
+	var g routingGroupSnapshotGate
+	now := time.Now()
+	for id := int64(1); id <= routingGroupFullSnapshotMaxGroups+10; id++ {
+		require.True(t, g.allowFull(id, now))
+	}
+	require.LessOrEqual(t, len(g.last), routingGroupFullSnapshotMaxGroups)
+}
+
+func TestRoutingDiagnosisEstimatedBytesCountsTraced(t *testing.T) {
+	var nilDiag *RoutingDiagnosis
+	require.Zero(t, nilDiag.EstimatedBytes())
+
+	traced := make([]RoutingCandidate, 50)
+	capped := &RoutingDiagnosis{Candidates: traced[:5], traced: traced}
+	decoded := &RoutingDiagnosis{Candidates: traced[:5]}
+	require.Greater(t, capped.EstimatedBytes(), decoded.EstimatedBytes())
+	require.Equal(t, 128+5*192, decoded.EstimatedBytes())
 }
