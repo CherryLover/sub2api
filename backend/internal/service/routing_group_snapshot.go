@@ -270,7 +270,7 @@ func (x routingGroupIndex) blockVerdict(b AccountSchedulingBlock) (routingVerdic
 func routingBlockDetail(b AccountSchedulingBlock) string {
 	switch b.Source {
 	case AccountSchedulingBlockQuotaAutoPause:
-		return fmt.Sprintf("%s used %.0f%% >= threshold %.0f%%", b.Window, b.Utilization*100, b.Threshold*100)
+		return fmt.Sprintf("%s window used %.0f%% (threshold %.0f%%)", b.Window, b.Utilization*100, b.Threshold*100)
 	case AccountSchedulingBlockExpired, AccountSchedulingBlockQuotaExceeded:
 		return b.Source
 	default:

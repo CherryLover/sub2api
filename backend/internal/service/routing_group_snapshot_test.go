@@ -101,7 +101,7 @@ func TestAttachRoutingGroupSnapshotStagesAndReasons(t *testing.T) {
 		{id: 7, stage: RoutingStageNotInPool, reason: OpsNoAccountReasonNotSchedulable},
 		{id: 8, stage: RoutingStageNotInPool, reason: RoutingReasonPlatformMismatch, detail: PlatformAnthropic},
 		{id: 9, stage: RoutingStageNotInPool, reason: RoutingReasonTempUnschedulable, detail: "upstream 529", recoverAt: &recoverAt},
-		{id: 10, stage: RoutingStageNotInPool, reason: "quota_auto_pause_5h", detail: "5h used 95% >= threshold 90%"},
+		{id: 10, stage: RoutingStageNotInPool, reason: "quota_auto_pause_5h", detail: "5h window used 95% (threshold 90%)"},
 		{id: 11, stage: RoutingStageNotInPool, reason: RoutingReasonNotEvaluated},
 		{id: 12, stage: RoutingStageChosen},
 		{id: 13, stage: RoutingStageNotInPool, reason: OpsNoAccountReasonModelRateLimited, recoverAt: &recoverAt},
