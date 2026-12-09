@@ -122,6 +122,12 @@ type RoutingAttempt struct {
 	StatusCode  int    `json:"status_code"` // 0 = network error / no response
 	DurationMs  int64  `json:"duration_ms"`
 	Next        string `json:"next,omitempty"` // same_account | switch | give_up; empty when it succeeded
+	// ErrorKind classifies a failed attempt: rate_limit | upstream_error |
+	// network | timeout. Empty for successful attempts.
+	ErrorKind string `json:"error_kind,omitempty"`
+	// UpstreamMessage is the upstream error text, truncated to
+	// RoutingAttemptMessageMaxLen bytes.
+	UpstreamMessage string `json:"upstream_message,omitempty"`
 }
 
 // RoutingDiagnosis explains a request that ended without a usable account
@@ -135,6 +141,16 @@ type RoutingDiagnosis struct {
 	Attempts   []RoutingAttempt   `json:"attempts,omitempty"`
 	Reason     string             `json:"reason,omitempty"` // dominant reason code, same as ops_error_logs.error_reason
 	Raw        string             `json:"raw,omitempty"`    // original scheduler error text
+
+	// Summary / GroupAccounts snapshot every member of the group, including
+	// accounts that never entered the candidate pool. Filled asynchronously by
+	// the ops error writer (see routing_group_snapshot.go); nil on old rows.
+	Summary       *RoutingGroupSummary  `json:"summary,omitempty"`
+	GroupAccounts []RoutingGroupAccount `json:"group_accounts,omitempty"`
+
+	// traced holds every candidate the trace recorded (Candidates is capped
+	// for storage); the group snapshot reads it. Never persisted.
+	traced []RoutingCandidate
 }
 
 // RoutingInfo explains how a successful request picked its account

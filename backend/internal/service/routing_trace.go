@@ -595,23 +595,20 @@ func (t *RoutingTrace) Diagnosis(reason string) *RoutingDiagnosis {
 	if reason == "" && (t.selectFailed || len(t.candidates) > 0) {
 		reason = t.dominantReasonLocked()
 	}
-	n := len(t.candidates)
-	if n > RoutingDiagnosisMaxCandidates {
-		n = RoutingDiagnosisMaxCandidates
-	}
-	candidates := make([]RoutingCandidate, 0, n)
-	for i := 0; i < n; i++ {
-		candidates = append(candidates, t.candidates[i].toCandidate())
+	traced := make([]RoutingCandidate, 0, len(t.candidates))
+	for _, rec := range t.candidates {
+		traced = append(traced, rec.toCandidate())
 	}
 	return &RoutingDiagnosis{
 		GroupID:    t.meta.GroupID,
 		GroupName:  t.meta.GroupName,
 		Model:      t.meta.Model,
 		PoolSize:   t.pool,
-		Candidates: candidates,
+		Candidates: traced[:minInt(len(traced), RoutingDiagnosisMaxCandidates)],
 		Attempts:   lastRoutingAttempts(t.attempts, RoutingDiagnosisMaxAttempts),
 		Reason:     reason,
 		Raw:        t.selectErr,
+		traced:     traced,
 	}
 }
 
@@ -750,16 +747,7 @@ func minInt(a, b int) int {
 }
 
 func truncateRoutingRaw(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= routingTraceRawMaxLen {
-		return s
-	}
-	cut := routingTraceRawMaxLen
-	// Avoid splitting a multi-byte rune.
-	for cut > 0 && (s[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return s[:cut]
+	return truncateRoutingText(s, routingTraceRawMaxLen)
 }
 
 // routingAccountRecoverAt returns when the account's active schedulability
