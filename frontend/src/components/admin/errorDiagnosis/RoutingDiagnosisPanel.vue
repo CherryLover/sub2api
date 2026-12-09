@@ -36,7 +36,7 @@
         v-if="rows.length > 0"
         :rows="rows"
         :model="diagnosis.model"
-        :from-candidates="!hasGroupAccounts(diagnosis)"
+        :from-candidates="!pending && !hasGroupAccounts(diagnosis)"
       />
 
       <RoutingAttemptsTimeline v-if="attempts.length > 0" :attempts="attempts" :status-code="status" />
@@ -69,6 +69,8 @@ import RoutingGroupAccountsTable from './RoutingGroupAccountsTable.vue'
 interface Props {
   diagnosis: RoutingDiagnosis | null | undefined
   statusCode?: number
+  /** 详情加载中：列表数据缺 group_accounts 属正常，先不提示「旧数据」 */
+  pending?: boolean
 }
 
 const props = defineProps<Props>()

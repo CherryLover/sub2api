@@ -15,13 +15,38 @@ export default {
     internal: 'Internal error'
   },
   rules: {
+    // client_error
+    invalid_request: 'Invalid request',
+    unauthorized: 'Client unauthorized (401)',
+    payment_required: 'Payment required (402)',
+    forbidden: 'Client forbidden (403)',
+    not_found: 'Not found (404)',
+    request_too_large: 'Request too large (413)',
+    client_rate_limit: 'Client rate limited (429)',
+    // gateway_no_account
+    no_available_account: 'No available account',
+    quota_auto_pause_5h: 'Account auto-paused near 5h quota',
+    quota_auto_pause_7d: 'Account auto-paused near 7d quota',
+    // upstream_rate_limit
     upstream_429: 'Upstream returned 429',
-    upstream_5xx: 'Upstream returned 5xx',
+    upstream_overloaded: 'Upstream overloaded',
+    upstream_quota: 'Upstream quota exhausted',
+    concurrency_full: 'Concurrency full',
+    // upstream_error
     upstream_timeout: 'Upstream timed out',
     upstream_network: 'Upstream network error',
-    no_available_account: 'No available account',
-    invalid_request: 'Invalid request',
-    concurrency_full: 'Concurrency full'
+    upstream_4xx: 'Upstream returned 4xx',
+    upstream_auth: 'Upstream authentication failed (401)',
+    upstream_forbidden: 'Upstream forbidden (403)',
+    upstream_5xx: 'Upstream returned 5xx',
+    upstream_error: 'Upstream error',
+    // internal
+    internal_error: 'Gateway internal error'
+  },
+  detail: {
+    loading: 'Loading full details (group accounts / raw response)…',
+    failed: 'Failed to load details; showing the list summary',
+    retry: 'Retry'
   },
   raw: {
     title: 'Raw response',

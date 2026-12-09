@@ -65,7 +65,9 @@ export default {
       temp_unschedulable: 'Accounts temporarily unschedulable',
       rate_limited: 'Accounts rate limited',
       overloaded: 'Accounts overloaded',
-      concurrency_full: 'Account concurrency full'
+      concurrency_full: 'Account concurrency full',
+      not_evaluated: 'Accounts healthy, not evaluated this time',
+      not_selected: 'Eligible, not picked by load / priority'
     },
     candidateReasons: {
       model_not_supported: '{model} is not in its model list',
@@ -100,7 +102,9 @@ export default {
       temp_unschedulable: 'Temporarily unschedulable',
       rate_limited: 'Rate limited, cooling down',
       overloaded: 'Upstream overloaded, cooling down',
-      concurrency_full: 'Concurrency full'
+      concurrency_full: 'Concurrency full',
+      not_evaluated: 'Healthy, but not evaluated in this selection (sticky session or too many candidates)',
+      not_selected: 'Eligible, not picked by load / priority'
     },
     diagnosis: {
       title: 'Routing trace',

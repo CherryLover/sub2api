@@ -36,6 +36,7 @@ func TestAccountQuotaWindowHistoryMigration(t *testing.T) {
 	require.Contains(t, sql, "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()")
 	require.Contains(t, sql, "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()")
 	require.Contains(t, sql, "UNIQUE (account_id, window_type, window_end)")
-	require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_account_quota_window_history_lookup ON account_quota_window_history (account_id, window_type, window_end DESC)")
+	// 唯一约束已覆盖 (account_id, window_type, window_end) 的查找与倒序扫描，冗余的 lookup 索引不应再出现
+	require.NotContains(t, sql, "idx_account_quota_window_history_lookup")
 	require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_account_quota_window_history_active ON account_quota_window_history (status, window_end) WHERE status = 'active'")
 }

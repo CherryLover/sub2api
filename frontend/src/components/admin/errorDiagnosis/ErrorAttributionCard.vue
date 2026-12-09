@@ -37,10 +37,10 @@
       </div>
 
       <p
-        v-if="attribution.summary"
+        v-if="summary"
         data-test="attribution-summary"
         class="break-words text-sm leading-relaxed text-gray-800 dark:text-gray-200"
-      >{{ attribution.summary }}</p>
+      >{{ summary }}</p>
 
       <RawResponseBlock :raw="attribution.raw" />
 
@@ -54,7 +54,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ATTRIBUTION_STYLE, attributionRuleLabel, type ResolvedAttribution } from '@/utils/errorDiagnosis'
+import { ATTRIBUTION_STYLE, attributionRuleLabel, localizedSummary, type ResolvedAttribution } from '@/utils/errorDiagnosis'
 import { routingReasonLabel } from '@/utils/routingLabels'
 import RawResponseBlock from './RawResponseBlock.vue'
 
@@ -62,10 +62,12 @@ const props = defineProps<{
   attribution: ResolvedAttribution
   requestId?: string
 }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const style = computed(() => ATTRIBUTION_STYLE[props.attribution.category])
 const ruleLabel = computed(() =>
   attributionRuleLabel(t, props.attribution.rule, (code) => routingReasonLabel(t, code))
 )
+// 后端 summary 是中文句子；非中文界面标题已由分类徽标 + 规则文案本地化，这里只留错误正文
+const summary = computed(() => localizedSummary(props.attribution.summary, locale.value))
 </script>

@@ -15,13 +15,38 @@ export default {
     internal: '内部错误'
   },
   rules: {
+    // client_error
+    invalid_request: '请求参数不合法',
+    unauthorized: '客户端未认证（401）',
+    payment_required: '余额不足（402）',
+    forbidden: '客户端无权限（403）',
+    not_found: '资源不存在（404）',
+    request_too_large: '请求体过大（413）',
+    client_rate_limit: '客户端被限流（429）',
+    // gateway_no_account
+    no_available_account: '没有可用账号',
+    quota_auto_pause_5h: '5h 额度快用完，账号自动暂停',
+    quota_auto_pause_7d: '7d 额度快用完，账号自动暂停',
+    // upstream_rate_limit
     upstream_429: '上游返回 429',
-    upstream_5xx: '上游返回 5xx',
+    upstream_overloaded: '上游过载',
+    upstream_quota: '上游额度不足',
+    concurrency_full: '并发已满',
+    // upstream_error
     upstream_timeout: '上游超时',
     upstream_network: '上游网络错误',
-    no_available_account: '没有可用账号',
-    invalid_request: '请求参数不合法',
-    concurrency_full: '并发已满'
+    upstream_4xx: '上游返回 4xx',
+    upstream_auth: '上游认证失败（401）',
+    upstream_forbidden: '上游拒绝访问（403）',
+    upstream_5xx: '上游返回 5xx',
+    upstream_error: '上游错误',
+    // internal
+    internal_error: '网关内部错误'
+  },
+  detail: {
+    loading: '正在加载完整详情（分组账号明细 / 原始响应）…',
+    failed: '详情加载失败，当前显示的是列表摘要',
+    retry: '重试'
   },
   raw: {
     title: '原始响应',

@@ -126,7 +126,9 @@ function deriveCategory(log: AttributionSource, upstream: number | null): ErrorA
 function deriveRule(log: AttributionSource, upstream: number | null): string {
   const reason = String(log.routing_diagnosis?.reason || log.error_reason || '').trim()
   if (reason) return reason
-  return upstream ? `upstream_${upstream}` : `http_${log.status_code || 0}`
+  if (!upstream) return `http_${log.status_code || 0}`
+  // 与后端规则码同形：429 单列，其余按状态码类别归入 upstream_4xx / upstream_5xx
+  return upstream === 429 ? 'upstream_429' : `upstream_${Math.floor(upstream / 100)}xx`
 }
 
 /** 统一归因：后端字段逐项优先，缺哪项补哪项 */
@@ -171,19 +173,62 @@ export function prettyRaw(raw: string | null | undefined): string {
   }
 }
 
-const KNOWN_RULES = new Set([
+/**
+ * 归因专属规则码（与后端 ops_error_attribution.go 规则表一一对应）。
+ * 选号失败时后端直接把调度原因码当作 rule（如 model_not_supported），那些交给路由原因翻译。
+ */
+export const ATTRIBUTION_RULES = [
+  // client_error
+  'invalid_request',
+  'unauthorized',
+  'payment_required',
+  'forbidden',
+  'not_found',
+  'request_too_large',
+  'client_rate_limit',
+  // gateway_no_account
+  'no_available_account',
+  'quota_auto_pause_5h',
+  'quota_auto_pause_7d',
+  // upstream_rate_limit
   'upstream_429',
-  'upstream_5xx',
+  'upstream_overloaded',
+  'upstream_quota',
+  'concurrency_full',
+  // upstream_error
   'upstream_timeout',
   'upstream_network',
-  'no_available_account',
-  'invalid_request',
-  'concurrency_full'
-])
+  'upstream_4xx',
+  // 预留：上游透传的 401 / 403（后端规则表可能细分）；其他未知码回退显示原码
+  'upstream_auth',
+  'upstream_forbidden',
+  'upstream_5xx',
+  'upstream_error',
+  // internal
+  'internal_error'
+] as const
+
+const KNOWN_RULES = new Set<string>(ATTRIBUTION_RULES)
 
 /** 规则码文案：归因专属规则走 errorDiagnosis.rules，其余交给路由原因翻译 */
 export function attributionRuleLabel(t: Translate, rule: string, reasonLabel: (code: string) => string): string {
   return KNOWN_RULES.has(rule) ? t(`${NS}.rules.${rule}`) : reasonLabel(rule)
+}
+
+/**
+ * 后端 summary 是中文句子「标签（规则码）：上游或原始错误」。
+ * 去掉「标签（规则码）」头，只留冒号后的错误正文；不符合该格式时原样返回。
+ */
+const SUMMARY_HEAD = /^[^：（]+（[a-z0-9_]+）(?:：|$)/
+
+export function summaryBody(summary: string | null | undefined): string {
+  const text = String(summary || '')
+  return text.replace(SUMMARY_HEAD, '').trim()
+}
+
+/** 摘要按界面语言展示：中文直接用后端句子；其他语言标题由 category + rule 本地化，这里只给错误正文 */
+export function localizedSummary(summary: string | null | undefined, locale: string): string {
+  return locale.toLowerCase().startsWith('zh') ? String(summary || '') : summaryBody(summary)
 }
 
 // ---------------------------------------------------------------------------
@@ -201,6 +246,12 @@ export const STAGE_CLASS: Record<RoutingAccountStage, string> = {
 }
 
 const PROBLEM_STAGES = new Set<string>(['tried', 'rejected', 'not_in_pool'])
+
+/** 合格但按负载/优先级没轮到：与后端 stageOf 一致，仍算可承接 */
+const NOT_SELECTED = 'not_selected'
+
+/** 账号本身正常，只是本次选号没评估到 / 没轮到：不算问题账号 */
+const BENIGN_REASONS = new Set<string>(['not_evaluated', NOT_SELECTED])
 
 /** 账号多于这个数时默认只看问题账号 */
 export const ACCOUNTS_COLLAPSE_THRESHOLD = 8
@@ -229,7 +280,7 @@ function attemptNumbersByAccount(diag: RoutingDiagnosis | null | undefined): Map
 function candidateStage(c: RoutingCandidate, tried: boolean): RoutingAccountStage {
   if (c.chosen) return 'chosen'
   if (tried) return 'tried'
-  return c.reason ? 'rejected' : 'eligible'
+  return !c.reason || c.reason === NOT_SELECTED ? 'eligible' : 'rejected'
 }
 
 function fromGroupAccount(a: RoutingGroupAccount, attempts: Map<number, number[]>): GroupAccountRow {
@@ -283,7 +334,7 @@ export function groupAccountRows(diag: RoutingDiagnosis | null | undefined): Gro
 }
 
 export function isProblemRow(row: GroupAccountRow): boolean {
-  return PROBLEM_STAGES.has(row.stage)
+  return PROBLEM_STAGES.has(row.stage) && !BENIGN_REASONS.has(row.reason)
 }
 
 export interface FunnelCounts {
