@@ -1,5 +1,8 @@
+import quotaWindowHistory from './accountsQuotaWindowHistory'
+
 export default {
     accounts: {
+      quotaWindowHistory,
       // Account x model availability matrix (/admin/model-availability)
       modelAvailability: {
         title: 'Model Availability',

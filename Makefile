@@ -34,7 +34,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/__tests__/KeyUsageView.spec.ts \
 	src/features/channel-monitor-v2/__tests__/designSystem.structure.spec.ts \
 	src/features/channel-monitor-v2/__tests__/monitorFormat.spec.ts \
-	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts
+	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
+	src/features/quota-window-history/__tests__/quotaWindowHistory.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend
