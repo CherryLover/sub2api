@@ -91,18 +91,39 @@ func endRoutingAttempt(c *gin.Context, trace *service.RoutingTrace, err error) {
 		trace.EndAttempt(status, false, nil)
 		return
 	}
-	status, cooldown := routingAttemptFailure(err)
-	trace.EndAttempt(status, true, cooldown)
+	trace.FailAttempt(routingAttemptFailure(err))
 }
 
-// routingAttemptFailure extracts the upstream status and a 429 cooldown from
-// a forward error. Status 0 means no upstream response (network error).
-func routingAttemptFailure(err error) (int, *time.Time) {
+// routingAttemptFailure describes a forward error: upstream status (0 = no
+// response), error kind, upstream message and a 429 cooldown.
+func routingAttemptFailure(err error) service.RoutingAttemptFailure {
 	var failoverErr *service.UpstreamFailoverError
-	if errors.As(err, &failoverErr) && failoverErr != nil {
-		return failoverErr.StatusCode, service.RoutingCooldownFromHeaders(failoverErr.StatusCode, failoverErr.ResponseHeaders, time.Now())
+	if !errors.As(err, &failoverErr) || failoverErr == nil {
+		return service.RoutingAttemptFailure{
+			Kind:    service.RoutingAttemptErrorKind(0, err),
+			Message: service.SanitizeUpstreamErrorMessage(err.Error()),
+		}
 	}
-	return 0, nil
+	status := failoverErr.StatusCode
+	return service.RoutingAttemptFailure{
+		StatusCode:    status,
+		Kind:          service.RoutingAttemptErrorKind(status, err),
+		Message:       routingFailoverMessage(failoverErr),
+		CooldownUntil: service.RoutingCooldownFromHeaders(status, failoverErr.ResponseHeaders, time.Now()),
+	}
+}
+
+// routingFailoverMessage prefers the structured upstream error message, then
+// the raw body, then the error text.
+func routingFailoverMessage(e *service.UpstreamFailoverError) string {
+	message := service.ExtractUpstreamErrorMessage(e.ResponseBody)
+	if strings.TrimSpace(message) == "" {
+		message = string(e.ResponseBody[:min(len(e.ResponseBody), 2*service.RoutingAttemptMessageMaxLen)])
+	}
+	if strings.TrimSpace(message) == "" {
+		message = e.Error()
+	}
+	return service.SanitizeUpstreamErrorMessage(message)
 }
 
 // applyOpsRoutingDiagnosisFromContext attaches the routing diagnosis of a
@@ -129,7 +150,7 @@ func estimateRoutingDiagnosisBytes(d *service.RoutingDiagnosis) int {
 		size += 192 + len(d.Candidates[i].AccountName) + len(d.Candidates[i].Reason)
 	}
 	for i := range d.Attempts {
-		size += 112 + len(d.Attempts[i].AccountName)
+		size += 128 + len(d.Attempts[i].AccountName) + len(d.Attempts[i].UpstreamMessage)
 	}
 	return size
 }

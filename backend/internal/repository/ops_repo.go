@@ -191,6 +191,15 @@ func opsRoutingDiagnosisArg(d *service.RoutingDiagnosis) any {
 	return sql.NullString{String: string(raw), Valid: true}
 }
 
+// opsNullIntPtr converts a nullable integer column to *int.
+func opsNullIntPtr(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int64)
+	return &n
+}
+
 // opsDecodeRoutingDiagnosis decodes ops_error_logs.routing_diagnosis; nil for
 // NULL or malformed values.
 func opsDecodeRoutingDiagnosis(raw sql.NullString) *service.RoutingDiagnosis {
@@ -407,7 +416,11 @@ SELECT
   COALESCE(ak.name, ''),
   ak.deleted_at,
   e.request_body_bytes,
-  e.routing_diagnosis::text
+  e.routing_diagnosis::text,
+  COALESCE(e.status_code, 0),
+  e.upstream_status_code,
+  COALESCE(e.error_reason, ),
+  COALESCE(e.upstream_error_message, )
 FROM ops_error_logs e
 LEFT JOIN accounts a ON e.account_id = a.id
 LEFT JOIN groups g ON e.group_id = g.id
@@ -444,6 +457,7 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 		var apiKeyDeletedAt sql.NullTime
 		var requestBodyBytes sql.NullInt64
 		var routingDiagnosis sql.NullString
+		var upstreamStatusCode sql.NullInt64
 		if err := rows.Scan(
 			&item.ID,
 			&item.CreatedAt,
@@ -482,9 +496,14 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 			&apiKeyDeletedAt,
 			&requestBodyBytes,
 			&routingDiagnosis,
+			&item.Raw.ClientStatusCode,
+			&upstreamStatusCode,
+			&item.Raw.ErrorReason,
+			&item.Raw.UpstreamErrorMessage,
 		); err != nil {
 			return nil, err
 		}
+		item.Raw.UpstreamStatusCode = opsNullIntPtr(upstreamStatusCode)
 		if resolvedAt.Valid {
 			t := resolvedAt.Time
 			item.ResolvedAt = &t
@@ -646,7 +665,9 @@ SELECT
   COALESCE(ak.name, ''),
   ak.deleted_at,
   e.request_body_bytes,
-  e.routing_diagnosis::text
+  e.routing_diagnosis::text,
+  COALESCE(e.status_code, 0),
+  COALESCE(e.error_reason, )
 FROM ops_error_logs e
 LEFT JOIN users u ON e.user_id = u.id
 LEFT JOIN accounts a ON e.account_id = a.id
@@ -725,6 +746,8 @@ LIMIT 1`
 		&detailAPIKeyDeletedAt,
 		&detailRequestBodyBytes,
 		&detailRoutingDiagnosis,
+		&out.Raw.ClientStatusCode,
+		&out.Raw.ErrorReason,
 	)
 	if err != nil {
 		return nil, err
@@ -748,10 +771,9 @@ LIMIT 1`
 		s := clientIP.String
 		out.ClientIP = &s
 	}
-	if upstreamStatusCode.Valid {
-		v := int(upstreamStatusCode.Int64)
-		out.UpstreamStatusCode = &v
-	}
+	out.UpstreamStatusCode = opsNullIntPtr(upstreamStatusCode)
+	out.Raw.UpstreamStatusCode = out.UpstreamStatusCode
+	out.Raw.UpstreamErrorMessage = out.UpstreamErrorMessage
 	if userID.Valid {
 		v := userID.Int64
 		out.UserID = &v

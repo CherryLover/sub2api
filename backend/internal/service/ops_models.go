@@ -80,6 +80,10 @@ type OpsErrorLog struct {
 	// RoutingDiagnosis explains which accounts the scheduler considered and why
 	// none served the request; null when not recorded.
 	RoutingDiagnosis *RoutingDiagnosis `json:"routing_diagnosis"`
+
+	// Attribution is computed on read from the row (see ops_error_attribution.go).
+	Attribution *OpsErrorAttribution `json:"attribution,omitempty"`
+	Raw         OpsErrorRawFields    `json:"-"`
 }
 
 type OpsErrorLogDetail struct {
