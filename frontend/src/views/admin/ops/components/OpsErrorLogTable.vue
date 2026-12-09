@@ -180,12 +180,7 @@
         </template>
 
         <template #expanded-row="{ row }">
-          <RoutingDiagnosisPanel
-            :diagnosis="row.routing_diagnosis"
-            :status-code="row.status_code"
-            :request-id="row.request_id || row.client_request_id"
-            :message="row.message"
-          />
+          <ErrorDiagnosisPanel :log="row" />
         </template>
 
         <template #cell-actions="{ row }">
@@ -243,7 +238,7 @@ import { formatBytes } from '@/utils/format'
 import { mapErrorCategory } from '@/utils/errorCategory'
 import { mapErrorSortKey, statusCodeBadgeClass } from '@/utils/errorBadges'
 import { candidatesSummaryLabel, routingReasonClass, routingReasonLabel } from '@/utils/routingLabels'
-import RoutingDiagnosisPanel from '@/components/admin/usage/RoutingDiagnosisPanel.vue'
+import ErrorDiagnosisPanel from '@/components/admin/errorDiagnosis/ErrorDiagnosisPanel.vue'
 
 const { t } = useI18n()
 
