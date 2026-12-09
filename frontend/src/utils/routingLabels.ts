@@ -37,7 +37,14 @@ export const ROUTING_REASON_CODES = [
   'grok_team_model_rate_limit',
   'grok_model_quota_block',
   'selection_order_empty',
-  'selection_order_exhausted'
+  'selection_order_exhausted',
+  // 分组全量账号快照（group_accounts[].reason）新增
+  'account_status_error',
+  'account_disabled',
+  'temp_unschedulable',
+  'rate_limited',
+  'overloaded',
+  'concurrency_full'
 ] as const
 
 const KNOWN_REASONS = new Set<string>(ROUTING_REASON_CODES)
@@ -54,7 +61,18 @@ const CONFIG_REASONS = new Set<string>([
   'channel_restricted',
   'channel_upstream_restricted',
   'compact_unsupported',
-  'capability_mismatch'
+  'capability_mismatch',
+  'account_disabled'
+])
+
+/** 这些原因会随时间自己恢复（冷却 / 限流 / 满载） */
+const TRANSIENT_REASONS = new Set<string>([
+  'not_schedulable',
+  'model_rate_limited',
+  'temp_unschedulable',
+  'rate_limited',
+  'overloaded',
+  'concurrency_full'
 ])
 
 function reasonKey(
@@ -93,7 +111,7 @@ export function routingReasonClass(code: string | null | undefined): string {
   if (CONFIG_REASONS.has(raw) || raw === 'empty_pool') {
     return 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
   }
-  if (raw === 'not_schedulable' || raw === 'model_rate_limited' || raw.startsWith('quota_auto_pause')) {
+  if (TRANSIENT_REASONS.has(raw) || raw.startsWith('quota_auto_pause')) {
     return 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200'
   }
   return 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'

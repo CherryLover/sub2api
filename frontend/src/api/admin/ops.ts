@@ -5,7 +5,7 @@
  */
 
 import { apiClient, buildGatewayUrl } from '../client'
-import type { PaginatedResponse, RequestChain, RoutingDiagnosis } from '@/types'
+import type { ErrorAttribution, PaginatedResponse, RequestChain, RoutingDiagnosis } from '@/types'
 
 export type OpsQueryMode = 'auto' | 'raw' | 'preagg'
 
@@ -927,6 +927,8 @@ export interface OpsErrorLog {
   error_reason?: string | null
   // 选号诊断；旧数据或非调度错误为 null
   routing_diagnosis?: RoutingDiagnosis | null
+  // 统一错误归因；后端未下发时前端按 phase/owner/status 推断
+  attribution?: ErrorAttribution | null
 }
 
 export interface OpsUpstreamErrorAttempt {

@@ -3,93 +3,13 @@ import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 
 import zh from '@/i18n/locales/zh'
-import RoutingDiagnosisPanel from '../RoutingDiagnosisPanel.vue'
 import RoutingInfoPanel from '../RoutingInfoPanel.vue'
 import type { AdminUsageLog } from '@/types'
-import {
-  attemptsDiagnosisFixture,
-  diagnosisFixture,
-  loadBalanceInfoFixture,
-  switchedInfoFixture
-} from './routingFixtures'
+import { loadBalanceInfoFixture, switchedInfoFixture } from './routingFixtures'
 
+// 失败请求的 RoutingDiagnosisPanel 已迁到 components/admin/errorDiagnosis，单测随之迁移
 const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh } })
 const global = { plugins: [i18n], stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } }
-
-describe('RoutingDiagnosisPanel', () => {
-  it('renders the header, funnel and check matrix from a diagnosis', () => {
-    const wrapper = mount(RoutingDiagnosisPanel, {
-      props: { diagnosis: diagnosisFixture, statusCode: 503, requestId: 'req-1' },
-      global
-    })
-
-    expect(wrapper.get('[data-test="routing-diagnosis-header"]').text()).toBe(
-      '分组 Composite（负载均衡）的 4 个账号按顺序检查，任意一关不过就排除'
-    )
-    const funnel = wrapper.get('[data-test="routing-funnel"]').text()
-    expect(funnel).toContain('分组里 4 个账号')
-    expect(funnel).toContain('平台对得上 3')
-    expect(funnel).toContain('状态正常 2')
-    expect(funnel).toContain('支持该模型 0')
-    expect(funnel).toContain('没有可用账号 → 503')
-
-    const rows = wrapper.findAll('[data-test="routing-matrix-row"]')
-    expect(rows).toHaveLength(4)
-    // g1.jacobs：平台/状态/额度过，模型不过，空位没检查
-    const first = rows[0]
-    expect(first.get('[data-gate="platform"]').text()).toBe('✓')
-    expect(first.get('[data-gate="model"]').text()).toBe('✕')
-    expect(first.get('[data-gate="capacity"]').text()).toBe('—')
-    expect(first.text()).toContain('模型列表里没有 gpt-6.1-sol')
-    expect(first.text()).toContain('需要改配置')
-    // biz-jacobs：状态不过，后面的关都没检查，带恢复时间
-    expect(rows[2].get('[data-gate="schedulable"]').attributes('data-state')).toBe('fail')
-    expect(rows[2].get('[data-gate="quota"]').attributes('data-state')).toBe('skip')
-    expect(rows[2].text()).toContain('自动恢复')
-
-    expect(wrapper.find('[data-test="routing-attempts"]').exists()).toBe(false)
-    expect(wrapper.get('[data-test="routing-fix"]').text()).toContain('没有一个账号开放 gpt-6.1-sol')
-    expect(wrapper.get('[data-test="routing-fix"] a').attributes('href')).toBe('/admin/accounts')
-    expect(wrapper.get('[data-test="routing-raw"]').text()).toContain('请求 ID req-1')
-    expect(wrapper.get('[data-test="routing-raw"]').text()).toContain('filtered: model_not_supported=2')
-  })
-
-  it('lists attempts with status, duration and next step', () => {
-    const wrapper = mount(RoutingDiagnosisPanel, {
-      props: { diagnosis: attemptsDiagnosisFixture, statusCode: 503 },
-      global
-    })
-    const rows = wrapper.findAll('[data-test="routing-attempt-row"]')
-    expect(rows).toHaveLength(2)
-    expect(rows[0].text()).toContain('第 1 次')
-    expect(rows[0].text()).toContain('biz-jianghongbo')
-    expect(rows[0].text()).toContain('上游 502')
-    expect(rows[0].text()).toContain('3.1s')
-    expect(rows[0].text()).toContain('换下一个')
-    expect(rows[1].text()).toContain('放弃')
-    expect(wrapper.get('[data-test="routing-funnel"]').text()).toContain('都试过仍失败 → 503')
-  })
-
-  it('explains an empty pool and points to groups', () => {
-    const wrapper = mount(RoutingDiagnosisPanel, {
-      props: { diagnosis: { group_name: 'Composite', pool_size: 0, candidates: [], reason: 'empty_pool' }, statusCode: 503 },
-      global
-    })
-    expect(wrapper.get('[data-test="routing-diagnosis-header"]').text()).toBe('分组 Composite 当时一个可用账号都没有，直接返回 503')
-    expect(wrapper.find('[data-test="routing-matrix"]').exists()).toBe(false)
-    expect(wrapper.get('[data-test="routing-fix"] a').attributes('href')).toBe('/admin/groups')
-  })
-
-  it('falls back to "无选号记录" and the raw message when diagnosis is null', () => {
-    const wrapper = mount(RoutingDiagnosisPanel, {
-      props: { diagnosis: null, statusCode: 502, requestId: 'req-x', message: 'upstream boom' },
-      global
-    })
-    expect(wrapper.get('[data-test="routing-diagnosis-empty"]').text()).toContain('无选号记录')
-    expect(wrapper.text()).toContain('upstream boom')
-    expect(wrapper.find('[data-test="routing-matrix"]').exists()).toBe(false)
-  })
-})
 
 describe('RoutingInfoPanel', () => {
   const row = {
