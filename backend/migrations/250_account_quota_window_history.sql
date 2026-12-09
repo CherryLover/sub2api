@@ -24,11 +24,9 @@ CREATE TABLE IF NOT EXISTS account_quota_window_history (
     settled_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- 唯一约束自带 B-tree 索引，同时服务按账号/窗口类型倒序查询（B-tree 可反向扫描），无需另建 lookup 索引
     UNIQUE (account_id, window_type, window_end)
 );
-
-CREATE INDEX IF NOT EXISTS idx_account_quota_window_history_lookup
-    ON account_quota_window_history (account_id, window_type, window_end DESC);
 
 CREATE INDEX IF NOT EXISTS idx_account_quota_window_history_active
     ON account_quota_window_history (status, window_end)

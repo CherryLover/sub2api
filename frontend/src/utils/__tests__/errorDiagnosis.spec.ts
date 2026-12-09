@@ -1,17 +1,26 @@
 import { describe, expect, it } from 'vitest'
+import { createI18n } from 'vue-i18n'
+
+import zh from '@/i18n/locales/zh'
+import en from '@/i18n/locales/en'
 
 import type { RoutingDiagnosis } from '@/types'
 import {
+  ATTRIBUTION_RULES,
   type AttributionSource,
   attemptErrorKind,
+  attributionRuleLabel,
   diagnosisSummary,
   extractErrorMessage,
   formatRecoverRelative,
   groupAccountRows,
   isProblemRow,
+  localizedSummary,
   prettyRaw,
-  resolveAttribution
+  resolveAttribution,
+  summaryBody
 } from '../errorDiagnosis'
+import { routingReasonLabel } from '../routingLabels'
 import { groupAccountsDiagnosisFixture } from '@/components/admin/usage/__tests__/routingFixtures'
 
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key)
@@ -55,6 +64,8 @@ describe('resolveAttribution', () => {
   it('derives the rule from the routing reason, then the upstream status, then the client status', () => {
     expect(resolveAttribution(source({ error_reason: 'empty_pool' })).rule).toBe('empty_pool')
     expect(resolveAttribution(source({ upstream_status_code: 429 })).rule).toBe('upstream_429')
+    expect(resolveAttribution(source({ upstream_status_code: 503 })).rule).toBe('upstream_5xx')
+    expect(resolveAttribution(source({ upstream_status_code: 400 })).rule).toBe('upstream_4xx')
     expect(resolveAttribution(source({ status_code: 500 })).rule).toBe('http_500')
   })
 
@@ -66,6 +77,44 @@ describe('resolveAttribution', () => {
     expect(resolveAttribution({ ...base, upstream_error_detail: '' }).raw).toBe('body')
     expect(resolveAttribution({ ...base, upstream_error_detail: '', error_body: '' }).raw).toBe('diag raw')
     expect(resolveAttribution(source()).raw).toBe('boom')
+  })
+})
+
+describe('attribution rule labels', () => {
+  const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh, en } })
+  const tr = i18n.global.t as unknown as (key: string, params?: Record<string, unknown>) => string
+  const label = (rule: string) => attributionRuleLabel(tr, rule, (code) => routingReasonLabel(tr, code))
+
+  it.each(['zh', 'en'] as const)('labels every backend rule code in %s', (locale) => {
+    i18n.global.locale.value = locale
+    for (const rule of ATTRIBUTION_RULES) {
+      expect(label(rule), rule).not.toContain('admin.ops')
+      expect(label(rule), rule).not.toBe(rule)
+    }
+  })
+
+  it('falls back to routing reason labels for scheduler codes used as rules', () => {
+    i18n.global.locale.value = 'zh'
+    expect(label('model_not_supported')).toBe('没有账号支持该模型')
+    expect(label('not_evaluated')).toBe('账号正常，本次选号未评估')
+    expect(label('brand_new_rule')).toBe('brand_new_rule')
+  })
+})
+
+describe('attribution summary', () => {
+  it('strips the 「标签（规则码）：」 head and keeps the error body', () => {
+    expect(summaryBody('上游限流（upstream_429）：rate limited')).toBe('rate limited')
+    expect(summaryBody('网关选号失败（quota_auto_pause_5h）：no available accounts：x')).toBe('no available accounts：x')
+    expect(summaryBody('网关内部错误（internal_error）')).toBe('')
+    expect(summaryBody('plain upstream message (with parens)')).toBe('plain upstream message (with parens)')
+    expect(summaryBody(undefined)).toBe('')
+  })
+
+  it('uses the backend sentence in Chinese and the body elsewhere', () => {
+    const s = '上游异常（upstream_5xx）：bad gateway'
+    expect(localizedSummary(s, 'zh')).toBe(s)
+    expect(localizedSummary(s, 'zh-CN')).toBe(s)
+    expect(localizedSummary(s, 'en')).toBe('bad gateway')
   })
 })
 
@@ -99,6 +148,30 @@ describe('groupAccountRows', () => {
     expect(rows.find((r) => r.id === 25)?.reasonDetail).toBe('上游 401 invalid x-api-key')
   })
 
+  it('treats not_selected candidates as eligible, like the backend', () => {
+    const rows = groupAccountRows({
+      pool_size: 2,
+      candidates: [
+        { account_id: 1, account_name: 'idle', reason: 'not_selected', load_current: 3, load_max: 5 },
+        { account_id: 2, account_name: 'full', reason: 'capacity_full', load_current: 5, load_max: 5 }
+      ]
+    })
+    expect(rows.map((r) => [r.id, r.stage])).toEqual([[1, 'eligible'], [2, 'rejected']])
+    expect(rows.filter(isProblemRow).map((r) => r.id)).toEqual([2])
+  })
+
+  it('does not count healthy not_evaluated members as problem accounts', () => {
+    const rows = groupAccountRows({
+      pool_size: 1,
+      candidates: null,
+      group_accounts: [
+        { account_id: 1, account_name: 'skipped', stage: 'not_in_pool', reason: 'not_evaluated' },
+        { account_id: 2, account_name: 'broken', stage: 'not_in_pool', reason: 'account_status_error' }
+      ]
+    })
+    expect(rows.filter(isProblemRow).map((r) => r.id)).toEqual([2])
+  })
+
   it('returns nothing for a missing diagnosis', () => {
     expect(groupAccountRows(null)).toEqual([])
   })
@@ -114,6 +187,21 @@ describe('diagnosisSummary', () => {
     const diag = { ...groupAccountsDiagnosisFixture, summary: null }
     expect(diagnosisSummary(diag, groupAccountRows(diag))).toEqual({ total: 10, inPool: 5, eligible: 3, tried: 2 })
     expect(diagnosisSummary({ pool_size: 3, candidates: [] }, [])).toEqual({ total: 3, inPool: 3, eligible: 0, tried: 0 })
+  })
+
+  it('counts eligible as eligible+tried+chosen and tried as tried+chosen, matching the backend', () => {
+    const diag: RoutingDiagnosis = {
+      pool_size: 5,
+      candidates: null,
+      group_accounts: [
+        { account_id: 1, stage: 'chosen' },
+        { account_id: 2, stage: 'tried' },
+        { account_id: 3, stage: 'eligible' },
+        { account_id: 4, stage: 'rejected', reason: 'concurrency_full' },
+        { account_id: 5, stage: 'not_in_pool', reason: 'not_evaluated' }
+      ]
+    }
+    expect(diagnosisSummary(diag, groupAccountRows(diag))).toEqual({ total: 5, inPool: 4, eligible: 3, tried: 2 })
   })
 })
 

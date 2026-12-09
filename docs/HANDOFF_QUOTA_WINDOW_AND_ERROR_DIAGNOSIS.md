@@ -1,7 +1,7 @@
 # 需求与开发交接文档：账号 5h/7d 周期额度追踪 & 错误请求行内详情重构
 
-> **分支**：`wip/quota-window-history-and-error-diagnosis`（基于 `main` / `v0.1.226` 切出）  
-> **当前状态**：**需求一（后端）代码与单测初版已落地（尚未经 Go 编译/单测与 Code Review）**；需求一（前端 & 支持范围文档）和需求二（前后端）尚未开始。
+> **分支**：需求 A / 需求 B / 安全依赖升级分别在 `wip/qwh-*`、`wip/diag-*` 开发，集成于 `wip/fixup`（基于 `main` / `v0.1.226`）  
+> **当前状态**：**需求 A、需求 B 前后端均已完成实现**，单测齐全，经 GitHub Actions（CI + Security Scan）验证；前后端契约见第二节
 
 ---
 
@@ -30,7 +30,7 @@
 ### 需求 B：使用记录「错误请求」行内展开详情重构与响应内容统一
 
 **背景痛点**  
-目前使用记录里的错误请求行内展开（`OpsErrorLogTable.vue` + `RoutingDiagnosisPanel.vue`）不够直观，存在两个核心问题：
+改造前使用记录里的错误请求行内展开（`OpsErrorLogTable.vue` + 原 `components/admin/usage/RoutingDiagnosisPanel.vue`）不够直观，存在两个核心问题：
 1. **看不到当前分组下的完整账号筛查全貌**：请求报错时往往只能看到尝试了某一个账号，看不到“当前分组下一共有哪些账号、为什么其他账号没有被请求”。
 2. **响应内容展示不统一**：到底是触发了限流（429 / 配额 / 并发），还是上游本身异常（502 / 500 / 超时），或是网关选号失败（503），目前不同错误类型的展示字段和区域不一致。
 
@@ -50,43 +50,47 @@
 
 ---
 
-## 二、当前分支已完成的 WIP 进度（需求 A 后端初版）
+## 二、实现落点（已完成）
 
-在停下交接前，已完成需求 A 后端的代码与单测初版（未跑 `go test` / `golangci-lint`，未做 Code Review）：
+### 需求 A：周期额度历史
 
-### 新增文件
-- `backend/migrations/250_account_quota_window_history.sql`：建表 `account_quota_window_history` 与唯一约束/查询索引/活跃期部分索引。
-- `backend/migrations/account_quota_window_history_migration_test.go`：迁移文件校验单测。
-- `backend/internal/repository/account_quota_window_history_repo.go`：仓储层实现（`UpsertAccountQuotaWindowObservation`、`UpdateAccountQuotaWindowSnapshot`、`ListActiveQuotaWindowHistory`、`ListAccountQuotaWindowHistory`、`GetAccountWindowModelBreakdown`）。
-- `backend/internal/repository/account_quota_window_history_repo_test.go`：sqlmock 单元测试。
-- `backend/internal/service/account_quota_window_history.go`：平台支持判定（OpenAI OAuth + Anthropic OAuth/SetupToken）、异步水位观测、定时聚合与过期自动封存、实时合并当前期与 100% 满额折算逻辑。
-- `backend/internal/service/account_quota_window_history_test.go`：服务层单元测试。
-- `backend/internal/handler/admin/account_quota_window_history.go`：新增 `GET /api/v1/admin/accounts/:id/quota-window-history` 接口。
-- `backend/internal/handler/admin/account_quota_window_history_test.go`：Handler 单元测试。
+**后端**
+- `backend/migrations/250_account_quota_window_history.sql`：建表 `account_quota_window_history`；唯一约束 `(account_id, window_type, window_end)` 兼作按账号倒序查询的索引（原冗余的 `idx_account_quota_window_history_lookup` 已删除），另有活跃期部分索引 `idx_account_quota_window_history_active`。
+- `backend/internal/repository/account_quota_window_history_repo.go`：唯一仓储——容忍度 upsert、快照回写/封存、游标分页、`usage_logs` 聚合。
+- `backend/internal/service/account_quota_window_history.go`：平台支持判定（OpenAI OAuth + Anthropic OAuth/SetupToken）与领域模型。
+- `backend/internal/service/account_quota_window_observe.go`：用量刷新时的水位观测钩子（`account_usage_service.go` 挂载；`ratelimit_service.go` 触发自动停调时标记 `pause_triggered`）。
+- `backend/internal/service/account_quota_window_worker.go`：`AccountQuotaWindowWorker` 独立 worker，是该表的唯一写入者，负责观测落库、定时聚合与过期封存，经 wire 注册启停。**不再挂在 `usage_cleanup_service.go` 上**（初版曾在此挂定时任务，已撤回）。
+- `backend/internal/service/account_quota_window_query.go`：查询侧——合并实时当前期、100% 满额折算。
+- `backend/internal/handler/admin/account_quota_window_history.go` + `routes/admin.go`：`GET /api/v1/admin/accounts/:id/quota-window-history`。
 
-### 修改文件
-- `backend/internal/server/routes/admin.go`：注册 `/accounts/:id/quota-window-history` 路由。
-- `backend/internal/service/account_usage_service.go`：挂载水位观测钩子。
-- `backend/internal/service/ratelimit_service.go`：触发自动停调阈值时标记 `pause_triggered`。
-- ~~`backend/internal/service/usage_cleanup_service.go`~~：已撤回。定时同步/封存与观测落库改由独立的 `AccountQuotaWindowWorker`（`account_quota_window_worker.go`）承担，经 wire 注册启动/停止；最新结构见 `docs/ACCOUNT_QUOTA_WINDOW_HISTORY.md`。
+**前端**
+- `frontend/src/features/quota-window-history/`：`QuotaWindowHistoryView.vue`（页面）、`quotaWindowHistory.ts`（纯函数）、`entry.ts`（入口判定）、`components/`（工具栏、趋势图、周期条目、按模型明细表、指标块）。
+- 入口：`components/admin/account/AccountActionMenu.vue` + `views/admin/AccountsView.vue`；路由 `router/index.ts`；API `api/admin/accounts.ts`；类型 `types/quotaWindowHistory.ts`；i18n `locales/{zh,en}/admin/accountsQuotaWindowHistory.ts`。
+- 使用说明见 `docs/ACCOUNT_QUOTA_WINDOW_HISTORY.md`。
 
----
+### 需求 B：错误请求诊断
 
-## 三、接手后的建议执行顺序
+契约：`routing_diagnosis` 新增 `summary` / `group_accounts` / `attempts[].error_kind|upstream_message`；错误日志列表与详情新增读取时计算的 `attribution`。
 
-1. **验证并收尾需求 A（后端 + 文档）**：
-   - 在有 Go 1.26.11 环境的机器上运行：
-     ```bash
-     cd backend
-     go build -tags embed ./...
-     go test -tags=unit ./migrations/... ./internal/repository/... ./internal/service/... ./internal/handler/admin/...
-     golangci-lint run
-     ```
-   - Review 当前 12 个后端文件（重点核对并发安全、封存缓冲窗口、无 `wire_gen.go` 冲突、`usage_logs` 索引命中）。
-   - 补齐 `docs/ACCOUNT_QUOTA_WINDOW_HISTORY.md` 说明文档。
-2. **实现需求 A（前端）**：
-   - 账号管理页加入口 + 新建周期明细与跨期对比页面（5h/7d 切换、满额折算趋势、每期展开按模型明细 + 跳转使用记录）+ 中英文 i18n + Vitest 单测。
-3. **实现需求 B（后端）**：
-   - 检查 `backend/internal/service/routing_trace.go`、`backend/internal/handler/ops_error_logger.go`、`openai_gateway_scheduling.go`、`gateway_scheduling.go`：在路由失败和上游失败路径下，补齐**当前分组下全量账号**及其各自未承接原因，并统一错误响应/归因字段。
-4. **实现需求 B（前端）**：
-   - 重构 `frontend/src/views/admin/ops/components/OpsErrorLogTable.vue` 与 `frontend/src/components/admin/usage/RoutingDiagnosisPanel.vue`，将分组全量账号漏斗/明细表与统一响应归因区域落地，补齐中英文 i18n 与单测。
+**后端**
+- `backend/internal/service/routing_group_snapshot.go`：分组全量账号快照纯函数（stage + reason + 恢复时间 + 关联尝试），`summary.eligible` = eligible+tried+chosen，`summary.tried` = tried+chosen。进池账号沿用调度原因码（`capacity_full` 改写为 `concurrency_full`），状态正常但本次未评估的为 `not_evaluated`。
+- `backend/internal/service/ops_routing_group_snapshot.go`：取数并叠加到失败请求的诊断上。
+- `backend/internal/service/routing_attempt_error.go`、`handler/routing_trace_hooks.go`、`routing_trace.go`、`routing_observer.go`：尝试的 `error_kind` 与上游消息。
+- `backend/internal/service/ops_error_attribution.go`：归因规则表（category + rule + summary + raw_response），`ops_service.go` 在列表/详情读取时附加；列表 raw 只有上游错误消息兜底，完整响应体只在详情接口。
+
+**前端**
+- `frontend/src/components/admin/errorDiagnosis/`（`RoutingDiagnosisPanel.vue` 已从 `components/admin/usage/` 移到此处）：
+  - `ErrorDiagnosisPanel.vue`：行内展开入口，先用列表行渲染，挂载后调详情接口 `getRequestErrorDetail` 取完整 raw_response 覆盖，失败则保留列表数据。
+  - `ErrorAttributionCard.vue` + `RawResponseBlock.vue`：统一归因区；中文界面直接显示后端 summary，其他语言由 category + rule 本地化标题、只显示 summary 冒号后的错误正文。
+  - `RoutingDiagnosisPanel.vue` + `RoutingGroupAccountsTable.vue` + `RoutingAttemptsTimeline.vue`：漏斗、分组账号明细（原因 chip 配色，`not_evaluated` / `not_selected` 中性灰且不计入问题账号）、尝试时间线。
+- 纯函数：`utils/errorDiagnosis.ts`（归因解析、规则码表 `ATTRIBUTION_RULES`、summary 本地化、账号明细与漏斗回退口径与后端一致）、`utils/routingLabels.ts`（原因码文案/配色，`capacity_full` 归一为 `concurrency_full`）。
+- 挂载点：`views/admin/ops/components/OpsErrorLogTable.vue`（`inline-diagnosis`，由 `views/admin/UsageView.vue` 使用）。
+- i18n：`locales/{zh,en}/admin/opsErrorDiagnosis.ts`（`admin.ops.errorDiagnosis.*`）、`locales/{zh,en}/admin/routing.ts`。
+
+### 安全依赖升级
+- `backend/go.mod`、`frontend/package.json` / `pnpm-lock.yaml`（dompurify、vue-i18n 等）；`.github/audit-exceptions.yml` 移除已不需要的豁免。
+
+## 三、后续可选事项
+
+- 部署前确认 250 号迁移尚未在任何环境执行过（它在合入 main 前被修改过）。
+- 观察生产数据中 `not_evaluated` 账号的占比；若粘性会话场景过多，可考虑在快照里补充评估信息。

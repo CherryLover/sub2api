@@ -40,7 +40,13 @@
               <span data-test="stage-badge" class="rounded px-1.5 py-0.5 font-medium" :class="stageClass(r.stage)">{{ stageLabel(r.stage) }}</span>
             </td>
             <td class="min-w-[12rem] px-3 py-2">
-              <span data-test="account-reason">{{ candidateReasonLabel(t, r.reason, model) || '—' }}</span>
+              <span
+                v-if="r.reason"
+                data-test="account-reason"
+                class="inline-block rounded px-1.5 py-0.5"
+                :class="routingReasonClass(r.reason)"
+              >{{ candidateReasonLabel(t, r.reason, model) }}</span>
+              <span v-else data-test="account-reason">—</span>
               <div v-if="r.reasonDetail" class="mt-0.5 break-all text-[11px] text-gray-400 dark:text-gray-500">{{ r.reasonDetail }}</div>
             </td>
             <td class="whitespace-nowrap px-3 py-2" :title="formatRecoverTime(r.recoverAt)">{{ recoverText(r) }}</td>
@@ -63,7 +69,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RoutingAccountStage } from '@/types'
-import { candidateReasonLabel, formatRecoverTime, isConfigReason } from '@/utils/routingLabels'
+import { candidateReasonLabel, formatRecoverTime, isConfigReason, routingReasonClass } from '@/utils/routingLabels'
 import {
   ACCOUNTS_COLLAPSE_THRESHOLD,
   ACCOUNT_STAGES,

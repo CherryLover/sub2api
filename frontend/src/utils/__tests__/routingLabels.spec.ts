@@ -15,6 +15,7 @@ import {
   dominantReason,
   gateState,
   routingChip,
+  routingReasonClass,
   routingReasonLabel,
   routingWhy,
   sortCandidatesByLoad
@@ -51,6 +52,16 @@ describe('routing reason labels', () => {
     expect(routingReasonLabel(t, 'brand_new_code')).toBe('brand_new_code')
     expect(routingReasonLabel(t, '')).toBe('')
     expect(routingReasonLabel(t, null)).toBe('')
+  })
+
+  it('labels not_evaluated / not_selected in a neutral color and maps legacy capacity_full', () => {
+    expect(candidateReasonLabel(t, 'not_evaluated')).toBe('状态正常，本次选号没评估到它（粘性会话或候选过多）')
+    expect(candidateReasonLabel(t, 'not_selected')).toBe('合格，按负载 / 优先级没轮到')
+    expect(routingReasonClass('not_evaluated')).toContain('bg-gray-100')
+    expect(routingReasonClass('not_selected')).toContain('bg-gray-100')
+    expect(candidateReasonLabel(t, 'capacity_full')).toBe('并发已满')
+    expect(routingReasonClass('capacity_full')).toBe(routingReasonClass('concurrency_full'))
+    expect(routingReasonClass('concurrency_full')).toContain('bg-orange-100')
   })
 })
 

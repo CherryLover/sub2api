@@ -7,6 +7,12 @@ import OpsErrorLogTable from '../OpsErrorLogTable.vue'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import { diagnosisFixture } from '@/components/admin/usage/__tests__/routingFixtures'
 
+// 行内展开会拉详情补全原始响应；这里只验证表格行为，详情一律失败、停在列表数据上
+vi.mock('@/api/admin/ops', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/admin/ops')>()),
+  getRequestErrorDetail: vi.fn().mockRejectedValue(new Error('offline')),
+}))
+
 vi.mock('@/composables/useClipboard', async () => {
   const { ref } = await import('vue')
   return { useClipboard: () => ({ copied: ref(false), copyToClipboard: vi.fn() }) }

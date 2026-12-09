@@ -44,8 +44,22 @@ export const ROUTING_REASON_CODES = [
   'temp_unschedulable',
   'rate_limited',
   'overloaded',
-  'concurrency_full'
+  'concurrency_full',
+  'not_evaluated',
+  // 候选池（candidates[].reason）专有：合格但按负载/优先级没轮到
+  'not_selected'
 ] as const
+
+/** 旧码 → 新码：后端已把候选的 capacity_full 改写为 concurrency_full，历史数据同样归一 */
+const REASON_ALIASES: Record<string, string> = { capacity_full: 'concurrency_full' }
+
+function normalizeReason(code: string | null | undefined): string {
+  const raw = String(code || '').trim()
+  return REASON_ALIASES[raw] ?? raw
+}
+
+/** 账号本身没问题：本次选号没评估到 / 没轮到，配色用中性灰 */
+const NEUTRAL_REASONS = new Set<string>(['not_evaluated', 'not_selected'])
 
 const KNOWN_REASONS = new Set<string>(ROUTING_REASON_CODES)
 
@@ -81,7 +95,7 @@ function reasonKey(
   code: string | null | undefined,
   params: Record<string, unknown> = {}
 ): string {
-  const raw = String(code || '').trim()
+  const raw = normalizeReason(code)
   if (!raw) return ''
   const quotaWindow = /^quota_auto_pause_(.+)$/.exec(raw)
   if (quotaWindow) {
@@ -105,9 +119,12 @@ export function candidateReasonLabel(
   return reasonKey(t, 'candidateReasons', code, { model: model || '-' })
 }
 
-/** 原因 chip 配色：配置类偏琥珀，暂时性偏橙，其它偏红 */
+/** 原因 chip 配色：中性偏灰，配置类偏琥珀，暂时性偏橙，其它偏红 */
 export function routingReasonClass(code: string | null | undefined): string {
-  const raw = String(code || '')
+  const raw = normalizeReason(code)
+  if (NEUTRAL_REASONS.has(raw)) {
+    return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
+  }
   if (CONFIG_REASONS.has(raw) || raw === 'empty_pool') {
     return 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
   }

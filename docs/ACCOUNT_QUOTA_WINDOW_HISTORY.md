@@ -43,7 +43,7 @@
 
 ```
 backend/
-├── migrations/250_account_quota_window_history.sql        建表、唯一锚点、查询/活跃期索引
+├── migrations/250_account_quota_window_history.sql        建表、唯一锚点（兼作查询索引）、活跃期部分索引
 ├── internal/repository/
 │   └── account_quota_window_history_repo.go               唯一仓储：容忍度 upsert、快照回写/封存、游标分页、usage_logs 聚合
 ├── internal/service/
@@ -71,8 +71,7 @@ worker 是 `account_quota_window_history` 表的**唯一写入者**；查询侧�
   每次观测会漂移 1~2 秒。写入时先在 `window_end ± 2 分钟` 内查找同账号同窗口类型最接近的一行，命中即视为同一期；
   查询侧合并实时窗口时使用同一容忍度。2 分钟远小于 5h，不会误并相邻两期。
 - **索引**：
-  - `UNIQUE (account_id, window_type, window_end)`：唯一约束，同时服务容忍度区间查找。
-  - `idx_account_quota_window_history_lookup (account_id, window_type, window_end DESC)`：按账号倒序查询历史。
+  - `UNIQUE (account_id, window_type, window_end)`：唯一约束，其自带的 B-tree 索引同时服务容忍度区间查找与按账号倒序查询历史（反向扫描），不再单独建 lookup 索引。
   - `idx_account_quota_window_history_active (status, window_end) WHERE status = 'active'`：后台封存扫描（部分索引，只含活跃期）。
 - `usage_logs` 聚合条件 `account_id = ? AND created_at >= ? AND created_at < ?`，命中
   `idx_usage_logs_account_created_at (account_id, created_at)`（迁移 `010`）。
