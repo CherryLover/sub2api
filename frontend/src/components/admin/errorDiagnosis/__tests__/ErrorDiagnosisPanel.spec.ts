@@ -125,7 +125,10 @@ describe('ErrorDiagnosisPanel · 统一归因区', () => {
   it.each([
     ['quota_auto_pause_5h', '5h 额度快用完，账号自动暂停'],
     ['upstream_overloaded', '上游过载'],
-    ['upstream_4xx', '上游返回 4xx'],
+    ['upstream_4xx', '其余上游 4xx'],
+    ['upstream_auth', '上游凭证失效或无权限（401/403）'],
+    ['upstream_payment_required', '上游余额或计费问题（402）'],
+    ['upstream_not_found', '上游模型或接口不存在（404）'],
     ['request_too_large', '请求体过大（413）'],
     ['internal_error', '网关内部错误']
   ])('labels backend rule %s as %s', (rule, label) => {
@@ -171,11 +174,6 @@ describe('ErrorDiagnosisPanel · 统一归因区', () => {
     const empty = mountPanel(log({ message: '', attribution: attribution({ raw_response: '' }) }))
     expect(empty.get('[data-test="attribution-copy"]').attributes('disabled')).toBeDefined()
     expect(empty.find('[data-test="raw-content"]').exists()).toBe(false)
-  })
-
-  it.each(['upstream_auth', 'upstream_forbidden'])('has a label ready for future rule %s', (rule) => {
-    const wrapper = mountPanel(log({ attribution: attribution({ rule }) }))
-    expect(wrapper.get('[data-test="attribution-rule"]').text()).not.toBe(rule)
   })
 
   it('shows an unknown rule code as is', () => {

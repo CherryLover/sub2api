@@ -53,10 +53,20 @@
             <td class="whitespace-nowrap px-3 py-2 tabular-nums">{{ loadText(r) }}</td>
             <td class="whitespace-nowrap px-3 py-2 font-mono">{{ r.attempts.map((n) => `#${n}`).join(' ') || '—' }}</td>
           </tr>
+          <tr v-if="rows.length === 0" data-test="accounts-partial-empty">
+            <td :colspan="columns.length" class="px-3 py-3 text-center text-gray-500 dark:text-gray-400">
+              {{ t('admin.ops.errorDiagnosis.accounts.partialEmpty') }}
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
 
+    <p
+      v-if="partial"
+      data-test="accounts-partial-hint"
+      class="border-t border-gray-100 px-3 py-1.5 text-[11px] text-amber-700 dark:border-dark-700 dark:text-amber-300"
+    >{{ t('admin.ops.errorDiagnosis.accounts.partial') }}</p>
     <p
       v-if="fromCandidates"
       data-test="accounts-legacy-hint"
@@ -84,6 +94,8 @@ const props = defineProps<{
   model?: string
   /** 旧数据：明细来自 candidates 而非分组全量快照 */
   fromCandidates?: boolean
+  /** 部分快照：健康账号已省略，rows 可能为空 */
+  partial?: boolean
 }>()
 const { t } = useI18n()
 

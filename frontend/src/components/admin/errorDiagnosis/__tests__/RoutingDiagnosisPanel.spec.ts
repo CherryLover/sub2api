@@ -152,3 +152,35 @@ describe('RoutingDiagnosisPanel · 旧数据回退到 candidates', () => {
     expect(wrapper.find('[data-test="routing-accounts"]').exists()).toBe(false)
   })
 })
+
+describe('RoutingDiagnosisPanel · 部分快照', () => {
+  const healthyCandidate = { account_id: 99, account_name: 'healthy-candidate', load_current: 0, load_max: 1 }
+
+  it('shows the partial hint and keeps the full summary in the funnel', () => {
+    const diagnosis = { ...groupAccountsDiagnosisFixture, group_accounts_partial: true }
+    const wrapper = mount(RoutingDiagnosisPanel, { props: { diagnosis, statusCode: 503 }, global })
+    expect(wrapper.get('[data-test="accounts-partial-hint"]').text()).toBe(
+      '本条为部分快照，健康账号已省略（同一分组 30 秒内仅保存一份完整快照）'
+    )
+    expect(wrapper.find('[data-test="accounts-legacy-hint"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="routing-funnel"]').text()).toContain('分组 10 个账号')
+  })
+
+  it.each([[[]], [undefined]])('shows "healthy omitted" without falling back to candidates (group_accounts=%j)', (groupAccounts) => {
+    const diagnosis = {
+      ...groupAccountsDiagnosisFixture,
+      candidates: [healthyCandidate],
+      group_accounts: groupAccounts,
+      group_accounts_partial: true
+    }
+    const wrapper = mount(RoutingDiagnosisPanel, { props: { diagnosis, statusCode: 503 }, global })
+    expect(wrapper.findAll('[data-test="routing-account-row"]')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('healthy-candidate')
+    expect(wrapper.get('[data-test="accounts-partial-empty"]').text()).toBe('健康账号已省略')
+    expect(wrapper.find('[data-test="accounts-partial-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="accounts-legacy-hint"]').exists()).toBe(false)
+    // 明细为空不等于分组为空：漏斗与标题仍按全量 summary
+    expect(wrapper.get('[data-test="routing-funnel"]').text()).toContain('分组 10 个账号')
+    expect(wrapper.get('[data-test="routing-diagnosis-header"]').text()).toContain('10 个账号')
+  })
+})

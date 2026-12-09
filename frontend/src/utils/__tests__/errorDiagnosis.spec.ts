@@ -65,8 +65,25 @@ describe('resolveAttribution', () => {
     expect(resolveAttribution(source({ error_reason: 'empty_pool' })).rule).toBe('empty_pool')
     expect(resolveAttribution(source({ upstream_status_code: 429 })).rule).toBe('upstream_429')
     expect(resolveAttribution(source({ upstream_status_code: 503 })).rule).toBe('upstream_5xx')
-    expect(resolveAttribution(source({ upstream_status_code: 400 })).rule).toBe('upstream_4xx')
+    expect(resolveAttribution(source({ upstream_status_code: 418 })).rule).toBe('upstream_4xx')
     expect(resolveAttribution(source({ status_code: 500 })).rule).toBe('http_500')
+  })
+
+  it('matches the backend: upstream-reported 401/402/403/404 are upstream errors, only 400/413/422 blame the client', () => {
+    const r = (upstream: number, extra: Partial<AttributionSource> = {}) => {
+      const a = resolveAttribution(source({ upstream_status_code: upstream, ...extra }))
+      return [a.category, a.rule]
+    }
+    expect(r(401)).toEqual(['upstream_error', 'upstream_auth'])
+    expect(r(403, { phase: 'account_auth', error_owner: '' })).toEqual(['upstream_error', 'upstream_auth'])
+    expect(r(402)).toEqual(['upstream_error', 'upstream_payment_required'])
+    expect(r(404, { phase: 'internal' })).toEqual(['upstream_error', 'upstream_not_found'])
+    expect(r(418)).toEqual(['upstream_error', 'upstream_4xx'])
+    expect(r(400)).toEqual(['client_error', 'invalid_request'])
+    expect(r(413)).toEqual(['client_error', 'request_too_large'])
+    expect(r(422)).toEqual(['client_error', 'invalid_request'])
+    // 状态码不是上游报出的（网关自身鉴权）：仍按客户端状态码归咎客户端
+    expect(r(401, { phase: 'auth', error_owner: 'platform', status_code: 401 })).toEqual(['client_error', 'unauthorized'])
   })
 
   it('picks the raw response by priority', () => {
@@ -91,6 +108,25 @@ describe('attribution rule labels', () => {
       expect(label(rule), rule).not.toContain('admin.ops')
       expect(label(rule), rule).not.toBe(rule)
     }
+  })
+
+  it('covers every rule code in the backend table (ops_error_attribution.go)', () => {
+    const backendRules = [
+      'invalid_request', 'unauthorized', 'payment_required', 'forbidden', 'not_found', 'request_too_large', 'client_rate_limit',
+      'no_available_account',
+      'upstream_429', 'upstream_overloaded', 'upstream_quota', 'concurrency_full',
+      'upstream_timeout', 'upstream_network', 'upstream_auth', 'upstream_payment_required', 'upstream_not_found',
+      'upstream_4xx', 'upstream_5xx', 'upstream_error',
+      'internal_error'
+    ]
+    expect(ATTRIBUTION_RULES).toEqual(expect.arrayContaining(backendRules))
+    i18n.global.locale.value = 'zh'
+    expect(label('upstream_auth')).toBe('上游凭证失效或无权限（401/403）')
+    expect(label('upstream_payment_required')).toBe('上游余额或计费问题（402）')
+    expect(label('upstream_not_found')).toBe('上游模型或接口不存在（404）')
+    expect(label('upstream_4xx')).toBe('其余上游 4xx')
+    i18n.global.locale.value = 'en'
+    expect(label('upstream_4xx')).toBe('Other upstream 4xx')
   })
 
   it('falls back to routing reason labels for scheduler codes used as rules', () => {
@@ -170,6 +206,16 @@ describe('groupAccountRows', () => {
       ]
     })
     expect(rows.filter(isProblemRow).map((r) => r.id)).toEqual([2])
+  })
+
+  it('keeps a partial snapshot as is and never falls back to candidates', () => {
+    const candidates = [{ account_id: 9, account_name: 'healthy', load_current: 0, load_max: 1 }]
+    const partial = (group_accounts: RoutingDiagnosis['group_accounts']): RoutingDiagnosis => ({
+      pool_size: 3, candidates, group_accounts, group_accounts_partial: true
+    })
+    expect(groupAccountRows(partial([{ account_id: 1, stage: 'tried' }])).map((r) => r.id)).toEqual([1])
+    expect(groupAccountRows(partial([]))).toEqual([])
+    expect(groupAccountRows(partial(undefined))).toEqual([])
   })
 
   it('returns nothing for a missing diagnosis', () => {

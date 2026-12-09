@@ -35,9 +35,10 @@ export default {
     // upstream_error
     upstream_timeout: '上游超时',
     upstream_network: '上游网络错误',
-    upstream_4xx: '上游返回 4xx',
-    upstream_auth: '上游认证失败（401）',
-    upstream_forbidden: '上游拒绝访问（403）',
+    upstream_auth: '上游凭证失效或无权限（401/403）',
+    upstream_payment_required: '上游余额或计费问题（402）',
+    upstream_not_found: '上游模型或接口不存在（404）',
+    upstream_4xx: '其余上游 4xx',
     upstream_5xx: '上游返回 5xx',
     upstream_error: '上游错误',
     // internal
@@ -81,7 +82,9 @@ export default {
     attempts: '关联尝试',
     onlyProblems: '只看问题账号（{n}）',
     showAll: '显示全部 {n} 个',
-    fromCandidates: '旧数据只记录了候选池，未进池的账号不可见'
+    fromCandidates: '旧数据只记录了候选池，未进池的账号不可见',
+    partial: '本条为部分快照，健康账号已省略（同一分组 30 秒内仅保存一份完整快照）',
+    partialEmpty: '健康账号已省略'
   },
   recover: {
     passed: '已到恢复时间',
