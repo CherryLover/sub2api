@@ -6,47 +6,28 @@
  * 满额折算口径与后端一致：peak_utilization >= 5 时 value / (peak / 100)。
  * ========================================================================== */
 
-import type { RouteLocationRaw } from 'vue-router'
 import type {
   Account,
   QuotaWindowHistoryRecord,
-  QuotaWindowModelBreakdown,
-  QuotaWindowType
+  QuotaWindowModelBreakdown
 } from '@/types'
 import { formatDateLocalInput } from '@/utils/format'
+import { isQuotaWindowHistorySupported } from './entry'
 
-export const QUOTA_WINDOW_TYPES: readonly QuotaWindowType[] = ['5h', '7d']
-export const DEFAULT_QUOTA_WINDOW: QuotaWindowType = '5h'
+export {
+  DEFAULT_QUOTA_WINDOW,
+  QUOTA_WINDOW_ROUTE_NAME,
+  QUOTA_WINDOW_TYPES,
+  isQuotaWindowHistorySupported,
+  normalizeQuotaWindowType,
+  quotaWindowRoute
+} from './entry'
+
 export const QUOTA_WINDOW_HISTORY_LIMIT = 60
-export const QUOTA_WINDOW_ROUTE_NAME = 'AdminAccountQuotaWindows'
 /** 与后端一致：峰值利用率低于该值不做满额折算，避免放大低采样误差 */
 export const FULL_EQUIVALENT_MIN_UTILIZATION = 5
 /** 最新封存期满额折算低于历史中位数超过该比例，即提示疑似缩水 */
 export const SHRINK_ALERT_RATIO = 0.15
-
-type AccountKind = Pick<Account, 'platform' | 'type'>
-
-/* ---------------------------------- 判定 --------------------------------- */
-
-/** OpenAI OAuth、Anthropic OAuth / SetupToken 才有上游 5h/7d 百分比窗口 */
-export function isQuotaWindowHistorySupported(account: AccountKind | null | undefined): boolean {
-  if (!account) return false
-  if (account.type === 'setup-token') return true
-  return account.type === 'oauth' && (account.platform === 'openai' || account.platform === 'anthropic')
-}
-
-export function normalizeQuotaWindowType(raw: unknown): QuotaWindowType {
-  const match = QUOTA_WINDOW_TYPES.find((type) => type === raw)
-  return match ?? DEFAULT_QUOTA_WINDOW
-}
-
-export function quotaWindowRoute(accountId: number, windowType?: QuotaWindowType): RouteLocationRaw {
-  return {
-    name: QUOTA_WINDOW_ROUTE_NAME,
-    params: { id: String(accountId) },
-    query: { window: normalizeQuotaWindowType(windowType) }
-  }
-}
 
 /* ---------------------------------- 折算 --------------------------------- */
 

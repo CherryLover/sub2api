@@ -587,7 +587,7 @@ import AccountTableFilters from '@/components/admin/account/AccountTableFilters.
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import OpenAICreditsBarChart from '@/components/account/OpenAICreditsBarChart.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
-import { isQuotaWindowHistorySupported, quotaWindowRoute } from '@/features/quota-window-history/quotaWindowHistory'
+import { isQuotaWindowHistorySupported, quotaWindowRoute } from '@/features/quota-window-history/entry'
 import ImportDataModal from '@/components/admin/account/ImportDataModal.vue'
 import ReAuthAccountModal from '@/components/admin/account/ReAuthAccountModal.vue'
 import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'

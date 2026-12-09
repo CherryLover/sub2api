@@ -80,7 +80,7 @@ import { Icon } from '@/components/icons'
 import { useNowTick } from '@/composables/useNowTick'
 import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
-import { isQuotaWindowHistorySupported } from '@/features/quota-window-history/quotaWindowHistory'
+import { isQuotaWindowHistorySupported } from '@/features/quota-window-history/entry'
 
 const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()
 const emit = defineEmits(['close', 'test', 'stats', 'usage', 'quota-windows', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
