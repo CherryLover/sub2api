@@ -24,6 +24,11 @@
               <Icon name="document" size="sm" class="text-cyan-500" />
               {{ t('admin.accounts.viewUsageLogs') }}
             </button>
+            <!-- 仅上游有 5h/7d 百分比窗口的账号（OpenAI OAuth、Anthropic OAuth/SetupToken）才有周期明细 -->
+            <button v-if="supportsQuotaWindows" data-testid="account-menu-quota-windows" @click="$emit('quota-windows', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+              <Icon name="chartBar" size="sm" class="text-teal-500" />
+              {{ t('admin.accounts.quotaWindowHistory.entry') }}
+            </button>
             <button @click="$emit('schedule', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="clock" size="sm" class="text-orange-500" />
               {{ t('admin.scheduledTests.schedule') }}
@@ -75,9 +80,10 @@ import { Icon } from '@/components/icons'
 import { useNowTick } from '@/composables/useNowTick'
 import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
+import { isQuotaWindowHistorySupported } from '@/features/quota-window-history/quotaWindowHistory'
 
 const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()
-const emit = defineEmits(['close', 'test', 'stats', 'usage', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
+const emit = defineEmits(['close', 'test', 'stats', 'usage', 'quota-windows', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
 const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
 const { width: viewportWidth, height: viewportHeight } = useWindowSize()
@@ -123,6 +129,7 @@ const isStillFuture = (value: string | null | undefined, nowMs: number): boolean
   return Number.isFinite(ts) && ts > nowMs
 }
 
+const supportsQuotaWindows = computed(() => isQuotaWindowHistorySupported(props.account))
 const canDuplicate = computed(() => {
   if (!props.account || props.account.parent_account_id != null) return false
   return ['apikey', 'upstream', 'bedrock', 'service_account'].includes(props.account.type)

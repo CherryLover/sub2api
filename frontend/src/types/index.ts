@@ -2268,3 +2268,6 @@ export type {
   PlatformQuotaWindow,
   PlatformQuotasResponse,
 } from '@/api/admin/users'
+
+// 账号 5h / 7d 周期历史
+export type * from './quotaWindowHistory'
