@@ -14,14 +14,14 @@ import (
 )
 
 type quotaWindowHistoryHandlerRepoStub struct {
-	service.UsageLogRepository
-
 	historyRows   []service.AccountQuotaWindowHistoryRecord
 	breakdowns    []service.AccountQuotaWindowModelBreakdown
 	lastAccountID int64
 	lastWindow    string
 	lastLimit     int
 }
+
+var _ service.AccountQuotaWindowHistoryRepository = (*quotaWindowHistoryHandlerRepoStub)(nil)
 
 func (s *quotaWindowHistoryHandlerRepoStub) UpsertAccountQuotaWindowObservation(_ context.Context, _ service.AccountQuotaWindowObservation) error {
 	return nil
@@ -31,7 +31,7 @@ func (s *quotaWindowHistoryHandlerRepoStub) UpdateAccountQuotaWindowSnapshot(_ c
 	return nil
 }
 
-func (s *quotaWindowHistoryHandlerRepoStub) ListActiveQuotaWindowHistory(_ context.Context, _ int) ([]service.AccountQuotaWindowHistoryRecord, error) {
+func (s *quotaWindowHistoryHandlerRepoStub) ListActiveQuotaWindowHistory(_ context.Context, _ int64, _ int) ([]service.AccountQuotaWindowHistoryRecord, error) {
 	return nil, nil
 }
 
@@ -50,7 +50,8 @@ func setupQuotaWindowHistoryRouter(repo *quotaWindowHistoryHandlerRepoStub) (*gi
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	adminSvc := newStubAdminService()
-	usageSvc := service.NewAccountUsageService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	usageSvc := service.NewAccountUsageService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	usageSvc.SetQuotaWindowHistory(repo, nil)
 	h := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, usageSvc, nil, nil, nil, nil, nil, nil)
 	router.GET("/api/v1/admin/accounts/:id/quota-window-history", h.GetQuotaWindowHistory)
 	return router, adminSvc
@@ -75,11 +76,13 @@ func TestAccountQuotaWindowHistory_SuccessAndQueryParams(t *testing.T) {
 				PeakUtilization: 80.0,
 				LastUtilization: 80.0,
 				PauseTriggered:  true,
-				TotalRequests:   40,
-				TotalTokens:     80000,
-				TotalCost:       4.0,
-				Status:          service.QuotaWindowStatusSettled,
-				ModelBreakdown:  []service.AccountQuotaWindowModelBreakdown{{Model: "gpt-5", Requests: 40, TotalTokens: 80000, Cost: 4.0}},
+				AccountQuotaWindowUsageTotals: service.AccountQuotaWindowUsageTotals{
+					TotalRequests: 40,
+					TotalTokens:   80000,
+					TotalCost:     4.0,
+				},
+				Status:         service.QuotaWindowStatusSettled,
+				ModelBreakdown: []service.AccountQuotaWindowModelBreakdown{{Model: "gpt-5", Requests: 40, TotalTokens: 80000, Cost: 4.0}},
 			},
 		},
 	}

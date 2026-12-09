@@ -68,7 +68,7 @@
 - `backend/internal/server/routes/admin.go`：注册 `/accounts/:id/quota-window-history` 路由。
 - `backend/internal/service/account_usage_service.go`：挂载水位观测钩子。
 - `backend/internal/service/ratelimit_service.go`：触发自动停调阈值时标记 `pause_triggered`。
-- `backend/internal/service/usage_cleanup_service.go`：挂载每 10 分钟定时同步与过期自动封存循环（复用后台 worker 生命周期，未改动 `wire_gen.go`）。
+- ~~`backend/internal/service/usage_cleanup_service.go`~~：已撤回。定时同步/封存与观测落库改由独立的 `AccountQuotaWindowWorker`（`account_quota_window_worker.go`）承担，经 wire 注册启动/停止；最新结构见 `docs/ACCOUNT_QUOTA_WINDOW_HISTORY.md`。
 
 ---
 

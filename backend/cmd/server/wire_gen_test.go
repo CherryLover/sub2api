@@ -60,6 +60,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		proxyExpirySvc,
 		&service.UsageCleanupService{},
 		idempotencyCleanupSvc,
+		nil, // accountQuotaWindow
 		pricingSvc,
 		billingCacheSvc,
 		&service.UsageRecordWorkerPool{},
