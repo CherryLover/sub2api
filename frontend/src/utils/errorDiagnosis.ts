@@ -3,7 +3,7 @@
 //  ----------------------------------------------------------------------------
 //  组件只渲染，这里负责三件事：
 //    1. 统一归因   resolveAttribution   后端 attribution 优先，缺省按旧字段推断
-//    2. 分组全貌   groupAccountRows     group_accounts 优先，缺省回退 candidates
+//    2. 分组全貌   groupAccountRows     group_accounts 优先（部分快照不回退），缺省回退 candidates
 //    3. 尝试经过   attemptErrorKind     error_kind 优先，缺省按状态码推断
 //  所有输入字段都可能缺失（历史数据），函数一律容忍 null / undefined。
 // ============================================================================
@@ -92,13 +92,51 @@ interface CategoryContext {
 
 const RATE_LIMIT_REASON = /quota|rate_limit|concurrency|overload/
 
+/** 状态码来自上游响应的阶段（与后端 upstreamReported 一致） */
+const UPSTREAM_REPORT_PHASES = new Set(['upstream', 'account_auth'])
+
+/** 上游透传状态码里真正归咎客户端的；401/402/403/404 是账号凭证、余额或上游配置问题 */
+const UPSTREAM_CLIENT_FAULT_STATUSES = new Set([400, 413, 422])
+
+/** 与后端 fromUpstream 一致的上游阶段 */
+const UPSTREAM_PHASES = new Set(['upstream', 'network', 'account_auth'])
+
+function upstreamReported(c: CategoryContext): boolean {
+  return c.upstream > 0 && (UPSTREAM_REPORT_PHASES.has(c.phase) || c.owner === 'provider')
+}
+
+/** 与后端 clientFault 同构：上游报出的状态码只看白名单，否则看客户端 4xx（429 除外） */
+function isClientFault(c: CategoryContext): boolean {
+  if (upstreamReported(c)) return UPSTREAM_CLIENT_FAULT_STATUSES.has(c.upstream)
+  return c.owner === 'client' || (c.status >= 400 && c.status < 500 && c.status !== 429)
+}
+
 /** 与后端同序的归类规则：第一条命中即为结果，兜底 internal */
 const CATEGORY_RULES: Array<{ category: ErrorAttributionCategory; test: (c: CategoryContext) => boolean }> = [
-  { category: 'client_error', test: (c) => c.owner === 'client' || (c.status >= 400 && c.status < 500 && c.status !== 429) },
+  { category: 'client_error', test: isClientFault },
   { category: 'gateway_no_account', test: (c) => c.phase === 'routing' || c.noAccount },
   { category: 'upstream_rate_limit', test: (c) => c.status === 429 || c.upstream === 429 || RATE_LIMIT_REASON.test(c.reason) },
-  { category: 'upstream_error', test: (c) => c.phase === 'upstream' || c.upstream >= 500 || c.status === 502 || c.status === 504 }
+  { category: 'upstream_error', test: (c) => UPSTREAM_PHASES.has(c.phase) || c.upstream > 0 || c.status === 502 || c.status === 504 }
 ]
+
+/** 与后端 opsClientStatusRules 一致；未列出的客户端错误为 invalid_request */
+const CLIENT_STATUS_RULES: Record<number, string> = {
+  401: 'unauthorized',
+  402: 'payment_required',
+  403: 'forbidden',
+  404: 'not_found',
+  413: 'request_too_large',
+  429: 'client_rate_limit'
+}
+
+/** 与后端 opsUpstreamStatusRules 一致；未列出的按状态码类别归入 upstream_4xx / upstream_5xx */
+const UPSTREAM_STATUS_RULES: Record<number, string> = {
+  401: 'upstream_auth',
+  402: 'upstream_payment_required',
+  403: 'upstream_auth',
+  404: 'upstream_not_found',
+  429: 'upstream_429'
+}
 
 const NO_ACCOUNT_MESSAGE = /no available (\w+ )?accounts?/i
 
@@ -111,24 +149,30 @@ function isCategory(value: unknown): value is ErrorAttributionCategory {
   return ATTRIBUTION_CATEGORIES.includes(value as ErrorAttributionCategory)
 }
 
-function deriveCategory(log: AttributionSource, upstream: number | null): ErrorAttributionCategory {
-  const ctx: CategoryContext = {
+function categoryContext(log: AttributionSource, upstream: number | null): CategoryContext {
+  return {
     phase: String(log.phase || '').toLowerCase(),
     owner: String(log.error_owner || '').toLowerCase(),
     status: log.status_code || 0,
     upstream: upstream || 0,
-    reason: String(log.routing_diagnosis?.reason || log.error_reason || ''),
+    reason: String(log.routing_diagnosis?.reason || log.error_reason || '').trim(),
     noAccount: NO_ACCOUNT_MESSAGE.test(log.message || '')
   }
+}
+
+function deriveCategory(ctx: CategoryContext): ErrorAttributionCategory {
   return CATEGORY_RULES.find((r) => r.test(ctx))?.category ?? 'internal'
 }
 
-function deriveRule(log: AttributionSource, upstream: number | null): string {
-  const reason = String(log.routing_diagnosis?.reason || log.error_reason || '').trim()
-  if (reason) return reason
-  if (!upstream) return `http_${log.status_code || 0}`
-  // 与后端规则码同形：429 单列，其余按状态码类别归入 upstream_4xx / upstream_5xx
-  return upstream === 429 ? 'upstream_429' : `upstream_${Math.floor(upstream / 100)}xx`
+/** 规则码与后端同形：调度原因 → 客户端错误码 → 上游状态码 → http_状态码 */
+function deriveRule(ctx: CategoryContext): string {
+  if (ctx.reason) return ctx.reason
+  if (isClientFault(ctx)) {
+    const status = upstreamReported(ctx) ? ctx.upstream : ctx.status
+    return CLIENT_STATUS_RULES[status] ?? 'invalid_request'
+  }
+  if (!ctx.upstream) return `http_${ctx.status}`
+  return UPSTREAM_STATUS_RULES[ctx.upstream] ?? `upstream_${Math.floor(ctx.upstream / 100)}xx`
 }
 
 /** 统一归因：后端字段逐项优先，缺哪项补哪项 */
@@ -136,9 +180,10 @@ export function resolveAttribution(log: AttributionSource): ResolvedAttribution 
   const a = log.attribution
   const category = a?.category
   const upstreamStatus = a?.upstream_status ?? log.upstream_status_code ?? lastFailedAttemptStatus(log.routing_diagnosis)
+  const ctx = categoryContext(log, upstreamStatus)
   return {
-    category: isCategory(category) ? category : deriveCategory(log, upstreamStatus),
-    rule: a?.rule || deriveRule(log, upstreamStatus),
+    category: isCategory(category) ? category : deriveCategory(ctx),
+    rule: a?.rule || deriveRule(ctx),
     clientStatus: a?.client_status || log.status_code || 0,
     upstreamStatus: upstreamStatus || null,
     summary: a?.summary || extractErrorMessage(log.upstream_error_message || log.message),
@@ -198,10 +243,10 @@ export const ATTRIBUTION_RULES = [
   // upstream_error
   'upstream_timeout',
   'upstream_network',
-  'upstream_4xx',
-  // 预留：上游透传的 401 / 403（后端规则表可能细分）；其他未知码回退显示原码
   'upstream_auth',
-  'upstream_forbidden',
+  'upstream_payment_required',
+  'upstream_not_found',
+  'upstream_4xx',
   'upstream_5xx',
   'upstream_error',
   // internal
@@ -319,6 +364,11 @@ export function hasGroupAccounts(diag: RoutingDiagnosis | null | undefined): boo
   return Array.isArray(diag?.group_accounts) && diag!.group_accounts!.length > 0
 }
 
+/** 部分快照：健康账号已省略，明细为空也不能回退 candidates（那会把省略误显示成全貌） */
+export function isPartialSnapshot(diag: RoutingDiagnosis | null | undefined): boolean {
+  return diag?.group_accounts_partial === true
+}
+
 function stageRank(stage: string): number {
   const i = ACCOUNT_STAGES.indexOf(stage as RoutingAccountStage)
   return i < 0 ? ACCOUNT_STAGES.length : i
@@ -327,8 +377,8 @@ function stageRank(stage: string): number {
 /** 账号明细：按 stage 排序（承接 → 尝试 → 可承接 → 被拒 → 未进池），同 stage 保持原序 */
 export function groupAccountRows(diag: RoutingDiagnosis | null | undefined): GroupAccountRow[] {
   const attempts = attemptNumbersByAccount(diag)
-  const rows = hasGroupAccounts(diag)
-    ? diag!.group_accounts!.map((a) => fromGroupAccount(a, attempts))
+  const rows = hasGroupAccounts(diag) || isPartialSnapshot(diag)
+    ? (diag!.group_accounts ?? []).map((a) => fromGroupAccount(a, attempts))
     : diagnosisCandidates(diag).map((c) => fromCandidate(c, attempts))
   return rows.sort((a, b) => stageRank(a.stage) - stageRank(b.stage))
 }

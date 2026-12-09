@@ -35,9 +35,10 @@ export default {
     // upstream_error
     upstream_timeout: 'Upstream timed out',
     upstream_network: 'Upstream network error',
-    upstream_4xx: 'Upstream returned 4xx',
-    upstream_auth: 'Upstream authentication failed (401)',
-    upstream_forbidden: 'Upstream forbidden (403)',
+    upstream_auth: 'Upstream credential invalid or forbidden (401/403)',
+    upstream_payment_required: 'Upstream balance or billing issue (402)',
+    upstream_not_found: 'Upstream model or endpoint not found (404)',
+    upstream_4xx: 'Other upstream 4xx',
     upstream_5xx: 'Upstream returned 5xx',
     upstream_error: 'Upstream error',
     // internal
@@ -81,7 +82,9 @@ export default {
     attempts: 'Attempts',
     onlyProblems: 'Problem accounts only ({n})',
     showAll: 'Show all {n}',
-    fromCandidates: 'Legacy record only has the candidate pool; accounts outside it are not shown'
+    fromCandidates: 'Legacy record only has the candidate pool; accounts outside it are not shown',
+    partial: 'Partial snapshot: healthy accounts omitted (one full snapshot per group every 30 seconds)',
+    partialEmpty: 'Healthy accounts omitted'
   },
   recover: {
     passed: 'Recovery time passed',

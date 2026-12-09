@@ -1676,6 +1676,11 @@ export interface RoutingDiagnosis {
   summary?: RoutingDiagnosisSummary | null
   /** 分组全量账号快照；旧数据缺省时回退到 candidates */
   group_accounts?: RoutingGroupAccount[] | null
+  /**
+   * 仅详情接口：true = 部分快照（同一分组 30 秒内只存一份完整快照），
+   * group_accounts 只含未承接请求的账号（tried / rejected / not_in_pool），summary 仍为全量
+   */
+  group_accounts_partial?: boolean
 }
 
 /** 错误归因大类（后端纯函数计算，旧数据由前端按原字段推断） */

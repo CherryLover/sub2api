@@ -33,10 +33,11 @@
       </ol>
 
       <RoutingGroupAccountsTable
-        v-if="rows.length > 0"
+        v-if="rows.length > 0 || partial"
         :rows="rows"
         :model="diagnosis.model"
-        :from-candidates="!pending && !hasGroupAccounts(diagnosis)"
+        :partial="partial"
+        :from-candidates="!pending && !partial && !hasGroupAccounts(diagnosis)"
       />
 
       <RoutingAttemptsTimeline v-if="attempts.length > 0" :attempts="attempts" :status-code="status" />
@@ -62,7 +63,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RoutingDiagnosis } from '@/types'
 import { diagnosisAttempts, diagnosisFixHint, formatRecoverTime } from '@/utils/routingLabels'
-import { diagnosisSummary, groupAccountRows, hasGroupAccounts } from '@/utils/errorDiagnosis'
+import { diagnosisSummary, groupAccountRows, hasGroupAccounts, isPartialSnapshot } from '@/utils/errorDiagnosis'
 import RoutingAttemptsTimeline from './RoutingAttemptsTimeline.vue'
 import RoutingGroupAccountsTable from './RoutingGroupAccountsTable.vue'
 
@@ -77,6 +78,7 @@ const props = defineProps<Props>()
 const { t } = useI18n()
 
 const rows = computed(() => groupAccountRows(props.diagnosis))
+const partial = computed(() => isPartialSnapshot(props.diagnosis))
 const attempts = computed(() => diagnosisAttempts(props.diagnosis))
 const counts = computed(() => diagnosisSummary(props.diagnosis, rows.value))
 const status = computed(() => props.statusCode || 503)
@@ -93,7 +95,8 @@ const funnelSteps = computed(() => {
 })
 
 const headerText = computed(() => {
-  if (rows.value.length === 0) {
+  // 部分快照省略了健康账号：明细为空不代表分组为空
+  if (rows.value.length === 0 && !partial.value) {
     return t('admin.routing.diagnosis.emptyPool', { group: groupLabel.value || '-', status: status.value })
   }
   const method = t('admin.routing.methodShort.load_balance')
