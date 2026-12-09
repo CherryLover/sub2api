@@ -194,7 +194,7 @@ export function buildAccountOptions(
   accounts: Array<Pick<Account, 'id' | 'name' | 'platform' | 'type'>>,
   current: QuotaWindowAccountOption | null
 ): QuotaWindowAccountOption[] {
-  const options = accounts
+  const options: QuotaWindowAccountOption[] = accounts
     .filter(isQuotaWindowHistorySupported)
     .map(({ id, name, platform, type }) => ({ id, name, platform, type }))
   if (current && !options.some((option) => option.id === current.id)) options.push(current)
