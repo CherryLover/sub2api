@@ -540,6 +540,7 @@ func (s *AccountUsageService) getUsageForAccountInternal(ctx context.Context, ac
 		// 6. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值
 		s.syncActiveToPassive(ctx, account.ID, usage)
 
+		s.ObserveAccountQuotaWindows(ctx, account, usage, false)
 		s.tryClearRecoverableAccountError(ctx, account)
 		return usage, nil
 	}
@@ -553,6 +554,7 @@ func (s *AccountUsageService) getUsageForAccountInternal(ctx context.Context, ac
 		if populateWindowStats {
 			s.addWindowStats(ctx, account, usage)
 		}
+		s.ObserveAccountQuotaWindows(ctx, account, usage, false)
 		return usage, nil
 	}
 
@@ -706,6 +708,7 @@ func (s *AccountUsageService) getPassiveUsageForAccountInternal(ctx context.Cont
 		applySyntheticWindowStats(info, account.Extra)
 	}
 
+	s.ObserveAccountQuotaWindows(ctx, account, info, false)
 	return info, nil
 }
 
@@ -853,6 +856,7 @@ func (s *AccountUsageService) getOpenAIUsageInternal(ctx context.Context, accoun
 		s.populateWindowStatsForAccount(ctx, account, usage, now)
 	}
 
+	s.ObserveAccountQuotaWindows(ctx, account, usage, false)
 	return usage, nil
 }
 

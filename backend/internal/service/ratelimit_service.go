@@ -178,6 +178,8 @@ func (s *RateLimitService) ApplyAccountSchedulingThreshold(ctx context.Context, 
 		Now:              now,
 	})
 
+	ObserveAccountQuotaWindowPauseAsync(s.usageRepo, account, decision.Window, *decision.Until, decision.UsedPercent)
+
 	if accountHasSameSchedulingThresholdPause(account, *decision.Until, reason) {
 		return true
 	}

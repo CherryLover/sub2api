@@ -25,6 +25,9 @@ const (
 	defaultUsageRequestMetadataCleanupInitialDelay = 1 * time.Minute
 	defaultUsageRequestMetadataCleanupBatchSize    = 2000
 	usageRequestMetadataCleanupMaxBatchesPerRun    = 1000
+
+	defaultQuotaWindowHistoryInterval     = 10 * time.Minute
+	defaultQuotaWindowHistoryInitialDelay = 1 * time.Minute
 )
 
 // UsageCleanupService 负责创建与执行使用记录清理任务
@@ -43,6 +46,10 @@ type UsageCleanupService struct {
 	metadataCleanupInitialDelay time.Duration
 	metadataCleanupBatchSize    int
 	metadataRetentionDays       int
+
+	quotaWindowHistoryStartOnce    sync.Once
+	quotaWindowHistoryInterval     time.Duration
+	quotaWindowHistoryInitialDelay time.Duration
 
 	workerCtxMu  sync.Mutex
 	workerCtx    context.Context
@@ -97,6 +104,7 @@ func (s *UsageCleanupService) Start() {
 		return
 	}
 	s.startMetadataRetentionWorker()
+	s.startQuotaWindowHistoryWorker()
 	if s.cfg != nil && !s.cfg.UsageCleanup.Enabled {
 		logger.LegacyPrintf("service.usage_cleanup", "[UsageCleanup] not started (disabled)")
 		return
@@ -189,6 +197,83 @@ func (s *UsageCleanupService) runMetadataRetentionPass(ctx context.Context) {
 	}
 	if deleted > 0 {
 		logger.LegacyPrintf("service.usage_cleanup", "[UsageRequestMetadataCleanup] cleaned expired rows: deleted=%d", deleted)
+	}
+}
+
+func (s *UsageCleanupService) startQuotaWindowHistoryWorker() {
+	if s == nil || s.repo == nil {
+		return
+	}
+	if _, ok := s.repo.(AccountQuotaWindowHistorySettlerStore); !ok {
+		return
+	}
+	interval := s.quotaWindowHistoryInterval
+	if interval <= 0 {
+		interval = defaultQuotaWindowHistoryInterval
+	}
+	initialDelay := s.quotaWindowHistoryInitialDelay
+	if initialDelay <= 0 {
+		initialDelay = defaultQuotaWindowHistoryInitialDelay
+	}
+	s.quotaWindowHistoryStartOnce.Do(func() {
+		s.workerCtxMu.Lock()
+		if s.workerCtx == nil {
+			s.workerCtx, s.workerCancel = context.WithCancel(context.Background())
+		}
+		ctx := s.workerCtx
+		s.workerCtxMu.Unlock()
+
+		go s.runQuotaWindowHistoryLoop(ctx, initialDelay, interval)
+		logger.LegacyPrintf(
+			"service.usage_cleanup",
+			"[QuotaWindowHistorySettler] started (interval=%s initial_delay=%s)",
+			interval,
+			initialDelay,
+		)
+	})
+}
+
+func (s *UsageCleanupService) runQuotaWindowHistoryLoop(ctx context.Context, initialDelay, interval time.Duration) {
+	timer := time.NewTimer(initialDelay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+
+	s.runQuotaWindowHistoryPass(ctx)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.runQuotaWindowHistoryPass(ctx)
+		}
+	}
+}
+
+func (s *UsageCleanupService) runQuotaWindowHistoryPass(ctx context.Context) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			logger.LegacyPrintf("service.usage_cleanup", "[QuotaWindowHistorySettler] panic recovered during settle pass: %v", rec)
+		}
+	}()
+	processed, settled, err := s.SettleActiveQuotaWindowHistory(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		logger.LegacyPrintf("service.usage_cleanup", "[QuotaWindowHistorySettler] settle pass failed: processed=%d settled=%d err=%v", processed, settled, err)
+		return
+	}
+	if settled > 0 {
+		logger.LegacyPrintf("service.usage_cleanup", "[QuotaWindowHistorySettler] settled expired windows: processed=%d settled=%d", processed, settled)
 	}
 }
 
