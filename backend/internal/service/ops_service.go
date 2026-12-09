@@ -83,6 +83,8 @@ type OpsService struct {
 
 	// routingGroupCache 缓存失败请求分组快照用到的分组成员（秒级 TTL）。
 	routingGroupCache routingGroupAccountsCache
+	// routingSnapshotGate 限制同一分组 30 秒内只落一份完整 group_accounts。
+	routingSnapshotGate routingGroupSnapshotGate
 
 	// Published snapshots are immutable. Gateway reads are lock-free; the mutex
 	// only serializes startup and administrative updates.

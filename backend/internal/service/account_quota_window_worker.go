@@ -4,8 +4,9 @@ package service
 // AccountQuotaWindowWorker —— 账号周期额度历史的唯一写入者
 // -----------------------------------------------------------------------------
 //   observe loop : 有界队列 → 单协程顺序 upsert（同进程内无写竞争、去重、超时、recover）
-//   settle  loop : 每 10 分钟按 id 游标扫描 active 记录，回写 usage_logs 聚合快照；
-//                  window_end + 2 分钟缓冲期之后封存为 settled（缓冲期吸收异步落库的迟到日志）
+//   settle  loop : 每 10 分钟按 window_end 升序只扫「已过 window_end + 15 分钟缓冲期」的
+//                  active 记录，回写 usage_logs 聚合快照并封存为 settled（缓冲期吸收异步
+//                  落库的迟到日志）。未到期的 active 期不碰：查询接口会实时聚合。
 // 生命周期：wire 构造即 Start，provideCleanup 中 Stop（取消 ctx 并等待两个协程退出）。
 // =============================================================================
 
@@ -26,7 +27,7 @@ const (
 	quotaWindowSettleInterval     = 10 * time.Minute
 	quotaWindowSettleInitialDelay = time.Minute
 	quotaWindowSettlePassTimeout  = 5 * time.Minute
-	quotaWindowSettleGracePeriod  = 2 * time.Minute
+	quotaWindowSettleGracePeriod  = 15 * time.Minute
 	quotaWindowSettlePageSize     = 200
 	quotaWindowSettleMaxPages     = 50
 
@@ -203,16 +204,18 @@ func recoverQuotaWindowPanic(stage string) {
 // -----------------------------------------------------------------------------
 
 type quotaWindowSettleResult struct {
-	Processed int
-	Settled   int
+	Processed int // 扫描到的到期行
+	Settled   int // 成功封存的行
 }
 
-// settleActiveQuotaWindows 以 id 游标分页扫描全部 active 记录并逐条同步/封存。
+// settleActiveQuotaWindows 以 (window_end, id) 键集游标扫描已到期的 active 记录并逐条封存。
+// 封存失败的行留在原位，游标越过它，下一轮再试，不会卡住后面的记录。
 func settleActiveQuotaWindows(ctx context.Context, repo AccountQuotaWindowHistoryRepository, now time.Time) (quotaWindowSettleResult, error) {
 	var total quotaWindowSettleResult
-	var afterID int64
+	var cursor QuotaWindowCursor
+	dueBefore := now.Add(-quotaWindowSettleGracePeriod)
 	for page := 0; page < quotaWindowSettleMaxPages; page++ {
-		rows, err := repo.ListActiveQuotaWindowHistory(ctx, afterID, quotaWindowSettlePageSize)
+		rows, err := repo.ListDueQuotaWindowHistory(ctx, dueBefore, cursor, quotaWindowSettlePageSize)
 		if err != nil {
 			return total, err
 		}
@@ -222,7 +225,8 @@ func settleActiveQuotaWindows(ctx context.Context, repo AccountQuotaWindowHistor
 		if err != nil || len(rows) < quotaWindowSettlePageSize {
 			return total, err
 		}
-		afterID = rows[len(rows)-1].ID
+		last := rows[len(rows)-1]
+		cursor = QuotaWindowCursor{WindowEnd: last.WindowEnd, ID: last.ID}
 	}
 	return total, nil
 }
@@ -238,40 +242,40 @@ func settleQuotaWindowRows(
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		ok, settled := settleQuotaWindowRow(ctx, repo, &rows[i], now)
-		if ok {
-			result.Processed++
-		}
-		if settled {
+		result.Processed++
+		if settleQuotaWindowRow(ctx, repo, &rows[i], now) {
 			result.Settled++
 		}
 	}
 	return result, nil
 }
 
-// settleQuotaWindowRow 同步单条记录；失败只记日志，留待下一轮重试（回写是幂等的）。
+// settleQuotaWindowRow 聚合并封存一条到期记录；失败只记日志，留待下一轮重试（回写是幂等的）。
 func settleQuotaWindowRow(
 	ctx context.Context,
 	repo AccountQuotaWindowHistoryRepository,
 	rec *AccountQuotaWindowHistoryRecord,
 	now time.Time,
-) (ok bool, settled bool) {
+) bool {
+	if !isQuotaWindowSettleDue(rec.WindowEnd, now) {
+		return false // 防御：仓储只返回到期行；未到期的期由查询接口实时聚合
+	}
 	breakdown, err := fetchQuotaWindowBreakdown(ctx, repo, rec, now)
 	if err != nil {
 		logQuotaWindowSettleFailure("breakdown", rec, err)
-		return false, false
+		return false
 	}
 	update := AccountQuotaWindowSnapshotUpdate{
 		ID:             rec.ID,
 		Totals:         sumQuotaWindowBreakdown(breakdown),
 		ModelBreakdown: breakdown,
-		Settle:         isQuotaWindowSettleDue(rec.WindowEnd, now),
+		Settle:         true,
 	}
 	if err := repo.UpdateAccountQuotaWindowSnapshot(ctx, update); err != nil {
 		logQuotaWindowSettleFailure("update", rec, err)
-		return false, false
+		return false
 	}
-	return true, update.Settle
+	return true
 }
 
 // isQuotaWindowSettleDue 窗口结束且超过缓冲期才封存，给异步写入的 usage_logs 留出落库时间。

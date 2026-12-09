@@ -138,19 +138,3 @@ func applyOpsRoutingDiagnosisFromContext(c *gin.Context, entry *service.OpsInser
 	}
 	entry.RoutingDiagnosis = trace.Diagnosis(entry.ErrorReason)
 }
-
-// estimateRoutingDiagnosisBytes approximates the JSON size of d for queue
-// byte accounting without marshalling it.
-func estimateRoutingDiagnosisBytes(d *service.RoutingDiagnosis) int {
-	if d == nil {
-		return 0
-	}
-	size := 128 + len(d.GroupName) + len(d.Model) + len(d.Reason) + len(d.Raw)
-	for i := range d.Candidates {
-		size += 192 + len(d.Candidates[i].AccountName) + len(d.Candidates[i].Reason)
-	}
-	for i := range d.Attempts {
-		size += 128 + len(d.Attempts[i].AccountName) + len(d.Attempts[i].UpstreamMessage)
-	}
-	return size
-}

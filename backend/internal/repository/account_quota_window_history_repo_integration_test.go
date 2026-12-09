@@ -75,11 +75,14 @@ func TestAccountQuotaWindowHistoryRepo_UpsertSettleAndListOnPostgres(t *testing.
 	require.InDelta(t, 70, settled.PeakUtilization, 1e-9)
 	require.Len(t, settled.ModelBreakdown, 1)
 
-	active, err := repo.ListActiveQuotaWindowHistory(ctx, 0, 1000)
+	due, err := repo.ListDueQuotaWindowHistory(ctx, nextWindow.WindowEnd, service.QuotaWindowCursor{}, 1000)
 	require.NoError(t, err)
-	require.Contains(t, quotaWindowRecordIDs(active), rows[0].ID)
-	require.NotContains(t, quotaWindowRecordIDs(active), settled.ID)
-	afterCursor, err := repo.ListActiveQuotaWindowHistory(ctx, rows[0].ID, 1000)
+	require.Contains(t, quotaWindowRecordIDs(due), rows[0].ID)
+	require.NotContains(t, quotaWindowRecordIDs(due), settled.ID, "settled rows are never rescanned")
+	notYetDue, err := repo.ListDueQuotaWindowHistory(ctx, nextWindow.WindowEnd.Add(-time.Second), service.QuotaWindowCursor{}, 1000)
+	require.NoError(t, err)
+	require.NotContains(t, quotaWindowRecordIDs(notYetDue), rows[0].ID, "windows before their end are skipped")
+	afterCursor, err := repo.ListDueQuotaWindowHistory(ctx, nextWindow.WindowEnd, service.QuotaWindowCursor{WindowEnd: rows[0].WindowEnd, ID: rows[0].ID}, 1000)
 	require.NoError(t, err)
 	require.NotContains(t, quotaWindowRecordIDs(afterCursor), rows[0].ID)
 

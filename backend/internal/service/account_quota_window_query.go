@@ -42,11 +42,15 @@ func (s *AccountUsageService) GetAccountQuotaWindowHistory(
 		return nil, infraerrors.BadRequest("INVALID_QUOTA_WINDOW_TYPE", "window_type must be one of: 5h, 7d")
 	}
 	result := newQuotaWindowHistoryResult(account)
-	if !result.Supported || s == nil || s.quotaWindowRepo == nil {
+	if !result.Supported || s == nil {
+		return result, nil
+	}
+	repo := s.loadQuotaWindowDeps().repo
+	if repo == nil {
 		return result, nil
 	}
 	limit = clampQuotaWindowHistoryLimit(limit)
-	stored, err := s.quotaWindowRepo.ListAccountQuotaWindowHistory(ctx, account.ID, normWindowType, limit)
+	stored, err := repo.ListAccountQuotaWindowHistory(ctx, account.ID, normWindowType, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -181,11 +185,12 @@ func newLiveQuotaWindowRecord(obs AccountQuotaWindowObservation, now time.Time) 
 
 // refreshActiveQuotaWindowUsage 对 active 期实时聚合 usage_logs；单期失败只记日志并保留库内快照。
 func (s *AccountUsageService) refreshActiveQuotaWindowUsage(ctx context.Context, items []AccountQuotaWindowHistoryRecord, now time.Time) {
+	repo := s.loadQuotaWindowDeps().repo
 	for i := range items {
 		if items[i].Status != QuotaWindowStatusActive {
 			continue
 		}
-		breakdown, err := fetchQuotaWindowBreakdown(ctx, s.quotaWindowRepo, &items[i], now)
+		breakdown, err := fetchQuotaWindowBreakdown(ctx, repo, &items[i], now)
 		if err != nil {
 			slog.Warn("account_quota_window_live_breakdown_failed",
 				"account_id", items[i].AccountID,

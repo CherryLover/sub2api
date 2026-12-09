@@ -70,6 +70,23 @@ func TestRoutingTraceFailAttemptRecordsKindAndMessage(t *testing.T) {
 	require.True(t, strings.HasSuffix(a.UpstreamMessage, "限"), "never splits a rune")
 }
 
+func TestRoutingTraceInfoOmitsUpstreamMessage(t *testing.T) {
+	trace := NewRoutingTrace(RoutingTraceMeta{RequestID: "req-info", GroupID: 1})
+	trace.BeginAttempt(&Account{ID: 7, Name: "acc-7"})
+	trace.FailAttempt(RoutingAttemptFailure{StatusCode: http.StatusTooManyRequests, Kind: RoutingErrorKindRateLimit, Message: "slow down"})
+	trace.ResolveAttempt(RoutingNextSwitch)
+
+	info := trace.Info()
+	require.NotNil(t, info)
+	require.Len(t, info.Attempts, 1)
+	require.Equal(t, RoutingErrorKindRateLimit, info.Attempts[0].ErrorKind, "short enum stays on usage_logs")
+	require.Empty(t, info.Attempts[0].UpstreamMessage, "upstream text never reaches usage_logs")
+
+	d := trace.Diagnosis("")
+	require.NotNil(t, d)
+	require.Equal(t, "slow down", d.Attempts[0].UpstreamMessage, "diagnosis keeps its own copy")
+}
+
 func TestRoutingTraceFailAttemptWithoutInFlightIsNoop(t *testing.T) {
 	trace := NewRoutingTrace(RoutingTraceMeta{RequestID: "req-noop"})
 	trace.FailAttempt(RoutingAttemptFailure{StatusCode: 500, Kind: RoutingErrorKindUpstreamError})

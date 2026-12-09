@@ -9,7 +9,8 @@ import (
 // 错误归因：读取时由纯函数从一行错误日志算出，历史行同样生效，不落库。
 // ----------------------------------------------------------------------------
 // 规则按序命中第一条：
-//   client_error        owner=client，或客户端状态码 4xx 且非 429
+//   client_error        owner=client，或客户端状态码 4xx 且非 429；
+//                       上游透传的错误只认 400/413/422（请求本身有问题）
 //   gateway_no_account  phase=routing，或无可用账号
 //   upstream_rate_limit 429 / 过载 / 配额 / 并发
 //   upstream_error      上游 5xx / 超时 / 网络 / 其他上游失败
@@ -41,7 +42,7 @@ type OpsErrorAttribution struct {
 	ClientStatus   int    `json:"client_status"`
 	UpstreamStatus *int   `json:"upstream_status"`
 	Summary        string `json:"summary"`
-	RawResponse    string `json:"raw_response"`
+	RawResponse    string `json:"raw_response,omitempty"` // 仅详情接口返回
 }
 
 // OpsErrorRawFields are row columns read only to compute the attribution.
@@ -88,6 +89,21 @@ var opsClientStatusRules = map[int]string{
 	http.StatusNotFound:              "not_found",
 	http.StatusRequestEntityTooLarge: "request_too_large",
 	http.StatusTooManyRequests:       "client_rate_limit",
+}
+
+// opsUpstreamClientFaultStatuses 是上游透传错误里真正归咎于客户端请求的状态码；
+// 其余（401/402/403/404…）是账号凭证、余额或上游配置问题，交给上游规则。
+var opsUpstreamClientFaultStatuses = map[int]bool{
+	http.StatusBadRequest:            true,
+	http.StatusRequestEntityTooLarge: true,
+	http.StatusUnprocessableEntity:   true,
+}
+
+var opsUpstreamStatusRules = map[int]string{
+	http.StatusUnauthorized:    "upstream_auth",
+	http.StatusForbidden:       "upstream_auth",
+	http.StatusPaymentRequired: "upstream_payment_required",
+	http.StatusNotFound:        "upstream_not_found",
 }
 
 var opsUpstreamStatusClassRules = map[int]string{
@@ -141,14 +157,31 @@ func newOpsAttributionFacts(e *OpsErrorLog) opsAttributionFacts {
 }
 
 func opsClientErrorRule(f opsAttributionFacts) string {
-	clientFault := f.client >= 400 && f.client < 500 && f.client != http.StatusTooManyRequests
-	if f.owner != "client" && !clientFault {
+	status, fault := f.clientFault()
+	if !fault {
 		return ""
 	}
-	if rule, ok := opsClientStatusRules[f.client]; ok {
+	if rule, ok := opsClientStatusRules[status]; ok {
 		return rule
 	}
 	return "invalid_request"
+}
+
+// clientFault 判定错误是否归咎于客户端，并返回据以判定的状态码。
+func (f opsAttributionFacts) clientFault() (status int, fault bool) {
+	if f.upstreamReported() {
+		return f.upstream, opsUpstreamClientFaultStatuses[f.upstream]
+	}
+	client4xx := f.client >= 400 && f.client < 500 && f.client != http.StatusTooManyRequests
+	return f.client, f.owner == "client" || client4xx
+}
+
+// upstreamReported 表示状态码来自上游响应（而非网关自身鉴权 / 校验）。
+func (f opsAttributionFacts) upstreamReported() bool {
+	if f.upstream <= 0 {
+		return false
+	}
+	return f.phase == "upstream" || f.phase == "account_auth" || f.owner == "provider"
 }
 
 func opsNoAccountRule(f opsAttributionFacts) string {
@@ -186,6 +219,9 @@ func opsUpstreamErrorRule(f opsAttributionFacts) string {
 	case f.phase == "network":
 		return "upstream_network"
 	}
+	if rule, ok := opsUpstreamStatusRules[f.upstream]; ok {
+		return rule
+	}
 	if rule, ok := opsUpstreamStatusClassRules[f.upstream/100]; ok {
 		return rule
 	}
@@ -221,11 +257,6 @@ func opsAttributionSummary(category, rule, brief string) string {
 	return head + "：" + brief
 }
 
-// opsListRawResponse is the raw_response of a list row (no error body there).
-func opsListRawResponse(e *OpsErrorLog) string {
-	return firstNonBlank(e.Raw.UpstreamErrorMessage, e.Message)
-}
-
 // opsDetailRawResponse prefers the upstream error body over derived text.
 func opsDetailRawResponse(d *OpsErrorLogDetail) string {
 	return firstNonBlank(d.UpstreamErrorDetail, d.ErrorBody, d.UpstreamErrorMessage, d.Message)
@@ -240,14 +271,15 @@ func firstNonBlank(values ...string) string {
 	return ""
 }
 
-// attachOpsErrorAttributions fills Attribution on every list row.
+// attachOpsErrorAttributions fills Attribution on every list row. 列表不带
+// raw_response（≤8KB/行会把分页撑爆），展开时由详情接口补全。
 func attachOpsErrorAttributions(list *OpsErrorLogList) {
 	if list == nil {
 		return
 	}
 	for _, e := range list.Errors {
 		if e != nil {
-			e.Attribution = ComputeOpsErrorAttribution(e, opsListRawResponse(e))
+			e.Attribution = ComputeOpsErrorAttribution(e, "")
 		}
 	}
 }

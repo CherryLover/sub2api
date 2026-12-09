@@ -662,6 +662,11 @@ func (t *RoutingTrace) Info() *RoutingInfo {
 	}
 
 	attempts := lastRoutingAttempts(t.attempts, RoutingInfoMaxAttempts)
+	// usage_logs 每条成功请求一行：上游错误原文（≤512B/次）只属于错误诊断，
+	// 这里不落；error_kind 是短枚举，保留以说明重试原因。attempts 是副本，可改。
+	for i := range attempts {
+		attempts[i].UpstreamMessage = ""
+	}
 	if t.inFlight {
 		inFlight := RoutingAttempt{
 			Attempt:     t.attemptCount,

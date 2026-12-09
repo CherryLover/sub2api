@@ -31,7 +31,7 @@ func (s *quotaWindowHistoryHandlerRepoStub) UpdateAccountQuotaWindowSnapshot(_ c
 	return nil
 }
 
-func (s *quotaWindowHistoryHandlerRepoStub) ListActiveQuotaWindowHistory(_ context.Context, _ int64, _ int) ([]service.AccountQuotaWindowHistoryRecord, error) {
+func (s *quotaWindowHistoryHandlerRepoStub) ListDueQuotaWindowHistory(_ context.Context, _ time.Time, _ service.QuotaWindowCursor, _ int) ([]service.AccountQuotaWindowHistoryRecord, error) {
 	return nil, nil
 }
 

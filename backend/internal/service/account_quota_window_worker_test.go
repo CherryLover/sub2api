@@ -20,7 +20,8 @@ type quotaWindowRepoStub struct {
 	historyRows  []AccountQuotaWindowHistoryRecord
 	breakdowns   map[string][]AccountQuotaWindowModelBreakdown
 	breakdownErr map[int64]error
-	activeCursor []int64
+	dueBefore    []time.Time
+	cursors      []QuotaWindowCursor
 	upsertPanics int
 	written      chan struct{}
 	updated      chan struct{}
@@ -75,17 +76,29 @@ func (s *quotaWindowRepoStub) UpdateAccountQuotaWindowSnapshot(_ context.Context
 	return nil
 }
 
-func (s *quotaWindowRepoStub) ListActiveQuotaWindowHistory(_ context.Context, afterID int64, limit int) ([]AccountQuotaWindowHistoryRecord, error) {
+// ListDueQuotaWindowHistory 模拟仓储语义：到期过滤 + (window_end, id) 键集游标升序。
+func (s *quotaWindowRepoStub) ListDueQuotaWindowHistory(_ context.Context, dueBefore time.Time, after QuotaWindowCursor, limit int) ([]AccountQuotaWindowHistoryRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.activeCursor = append(s.activeCursor, afterID)
+	s.dueBefore = append(s.dueBefore, dueBefore)
+	s.cursors = append(s.cursors, after)
+	rows := append([]AccountQuotaWindowHistoryRecord(nil), s.activeRows...)
+	sort.SliceStable(rows, func(i, j int) bool { return quotaWindowRowBefore(rows[i], rows[j]) })
 	out := make([]AccountQuotaWindowHistoryRecord, 0, limit)
-	for _, row := range s.activeRows {
-		if row.ID > afterID && len(out) < limit {
+	for _, row := range rows {
+		cursorRow := AccountQuotaWindowHistoryRecord{ID: after.ID, WindowEnd: after.WindowEnd}
+		if !row.WindowEnd.After(dueBefore) && quotaWindowRowBefore(cursorRow, row) && len(out) < limit {
 			out = append(out, row)
 		}
 	}
 	return out, nil
+}
+
+func quotaWindowRowBefore(a, b AccountQuotaWindowHistoryRecord) bool {
+	if !a.WindowEnd.Equal(b.WindowEnd) {
+		return a.WindowEnd.Before(b.WindowEnd)
+	}
+	return a.ID < b.ID
 }
 
 func (s *quotaWindowRepoStub) ListAccountQuotaWindowHistory(_ context.Context, _ int64, windowType string, _ int) ([]AccountQuotaWindowHistoryRecord, error) {
@@ -233,14 +246,14 @@ func TestAccountQuotaWindowWorker_SettleLoopRunsAfterInitialDelay(t *testing.T) 
 	require.Equal(t, int64(1), repo.updates[0].ID)
 }
 
-func TestSettleActiveQuotaWindows_GracePeriodAndTotals(t *testing.T) {
-	now := time.Date(2026, 12, 9, 10, 5, 0, 0, time.UTC)
-	expiredEnd := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) // 已过 5m > 2m 缓冲 -> 封存
-	inGraceEnd := time.Date(2026, 12, 9, 10, 4, 0, 0, time.UTC) // 仅过 1m -> 只刷新
-	activeEnd := time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC)  // 未到期 -> 只刷新
+func TestSettleActiveQuotaWindows_OnlyDueWindowsAreAggregated(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 20, 0, 0, time.UTC)
+	expiredEnd := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)  // 已过 20m > 15m 缓冲 -> 封存
+	inGraceEnd := time.Date(2026, 12, 9, 10, 10, 0, 0, time.UTC) // 仅过 10m -> 跳过
+	activeEnd := time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC)   // 未到期 -> 跳过
 
 	repo := newQuotaWindowRepoStub()
-	for i, end := range []time.Time{expiredEnd, inGraceEnd, activeEnd} {
+	for i, end := range []time.Time{activeEnd, inGraceEnd, expiredEnd} {
 		start := end.Add(-5 * time.Hour)
 		repo.activeRows = append(repo.activeRows, AccountQuotaWindowHistoryRecord{
 			ID: int64(i + 1), AccountID: 10, WindowType: QuotaWindowType5h, WindowStart: start, WindowEnd: end, Status: QuotaWindowStatusActive,
@@ -253,12 +266,12 @@ func TestSettleActiveQuotaWindows_GracePeriodAndTotals(t *testing.T) {
 
 	result, err := settleActiveQuotaWindows(context.Background(), repo, now)
 	require.NoError(t, err)
-	require.Equal(t, quotaWindowSettleResult{Processed: 3, Settled: 1}, result)
+	require.Equal(t, quotaWindowSettleResult{Processed: 1, Settled: 1}, result)
+	require.Equal(t, []time.Time{now.Add(-quotaWindowSettleGracePeriod)}, repo.dueBefore)
 
-	require.Len(t, repo.updates, 3)
+	require.Len(t, repo.updates, 1, "active / in-grace windows are left to the live query")
+	require.Equal(t, int64(3), repo.updates[0].ID)
 	require.True(t, repo.updates[0].Settle)
-	require.False(t, repo.updates[1].Settle)
-	require.False(t, repo.updates[2].Settle)
 	totals := repo.updates[0].Totals
 	require.Equal(t, int64(25), totals.TotalRequests)
 	require.Equal(t, int64(41000), totals.TotalTokens)
@@ -268,12 +281,21 @@ func TestSettleActiveQuotaWindows_GracePeriodAndTotals(t *testing.T) {
 	require.Len(t, repo.updates[0].ModelBreakdown, 2)
 }
 
-func TestSettleActiveQuotaWindows_PaginatesAndSkipsFailedRows(t *testing.T) {
+func TestSettleQuotaWindowRow_SkipsNotDueDefensively(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	repo := newQuotaWindowRepoStub()
+	rec := &AccountQuotaWindowHistoryRecord{ID: 1, AccountID: 1, WindowEnd: now.Add(-quotaWindowSettleGracePeriod + time.Second)}
+	require.False(t, settleQuotaWindowRow(context.Background(), repo, rec, now))
+	require.Empty(t, repo.updates)
+	require.True(t, isQuotaWindowSettleDue(now.Add(-quotaWindowSettleGracePeriod), now))
+}
+
+func TestSettleActiveQuotaWindows_PaginatesByWindowEndAndSkipsFailedRows(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	end := now.Add(-time.Hour)
 	repo := newQuotaWindowRepoStub()
 	total := quotaWindowSettlePageSize*2 + 5
 	for i := 1; i <= total; i++ {
+		end := now.Add(-time.Hour - time.Duration(i)*time.Second) // id 越大 window_end 越早
 		repo.activeRows = append(repo.activeRows, AccountQuotaWindowHistoryRecord{
 			ID: int64(i), AccountID: int64(i), WindowType: QuotaWindowType5h, WindowStart: end.Add(-5 * time.Hour), WindowEnd: end, Status: QuotaWindowStatusActive,
 		})
@@ -282,15 +304,21 @@ func TestSettleActiveQuotaWindows_PaginatesAndSkipsFailedRows(t *testing.T) {
 
 	result, err := settleActiveQuotaWindows(context.Background(), repo, now)
 	require.NoError(t, err)
-	require.Equal(t, total-1, result.Processed)
+	require.Equal(t, total, result.Processed)
 	require.Equal(t, total-1, result.Settled)
-	require.Equal(t, []int64{0, quotaWindowSettlePageSize, quotaWindowSettlePageSize * 2}, repo.activeCursor)
+	require.Len(t, repo.cursors, 3)
+	require.Equal(t, QuotaWindowCursor{}, repo.cursors[0])
+	require.Equal(t, int64(total-quotaWindowSettlePageSize+1), repo.cursors[1].ID, "cursor follows window_end, not id")
 
+	ends := make([]time.Time, 0, len(repo.updates))
 	ids := make([]int64, 0, len(repo.updates))
 	for _, u := range repo.updates {
 		ids = append(ids, u.ID)
 	}
-	require.True(t, sort.SliceIsSorted(ids, func(i, j int) bool { return ids[i] < ids[j] }))
+	for _, id := range ids {
+		ends = append(ends, repo.activeRows[id-1].WindowEnd)
+	}
+	require.True(t, sort.SliceIsSorted(ends, func(i, j int) bool { return ends[i].Before(ends[j]) }))
 	require.NotContains(t, ids, int64(7))
 }
 

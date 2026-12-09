@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	httppool "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
@@ -340,10 +341,10 @@ type AccountUsageService struct {
 	// 允许为 nil —— 单测和任何没接线的调用方都必须能安全跑完自愈。
 	schedulingBlockClearer AccountSchedulingBlockClearer
 
-	// quotaWindowRepo / quotaWindowWorker 由 ProvideAccountQuotaWindowWorker 通过
-	// SetQuotaWindowHistory 回填：前者服务周期历史查询，后者异步记录 5h/7d 水位。均允许为 nil。
-	quotaWindowRepo   AccountQuotaWindowHistoryRepository
-	quotaWindowWorker *AccountQuotaWindowWorker
+	// quotaWindow 由 ProvideAccountQuotaWindowWorker 通过 SetQuotaWindowHistory 回填
+	// （仓储服务周期历史查询，worker 异步记录 5h/7d 水位）。构造后才写入、请求协程并发读，
+	// 故整体原子发布；未回填或字段为 nil 时功能静默关闭。
+	quotaWindow atomic.Pointer[quotaWindowDeps]
 }
 
 // AccountSchedulingBlockClearer 由 *OpenAIGatewayService 实现：拆掉某个账号的进程内运行时停调。

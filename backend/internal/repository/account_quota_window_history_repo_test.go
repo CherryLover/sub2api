@@ -80,7 +80,7 @@ func TestAccountQuotaWindowHistoryRepo_UpdateSnapshotPassesSettleFlag(t *testing
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestAccountQuotaWindowHistoryRepo_ListActiveAndByAccount(t *testing.T) {
+func TestAccountQuotaWindowHistoryRepo_ListDueAndByAccount(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := newAccountQuotaWindowHistoryRepositoryWithSQL(db)
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
@@ -88,14 +88,15 @@ func TestAccountQuotaWindowHistoryRepo_ListActiveAndByAccount(t *testing.T) {
 	settledAt := now.Add(3 * time.Minute)
 	breakdownJSON := `[{"model":"claude-sonnet-4-6","requests":5,"total_tokens":5000,"input_tokens":3000,"output_tokens":2000,"cache_read_tokens":0,"cache_creation_tokens":0,"cost":0.5,"user_cost":0.6}]`
 
-	mock.ExpectQuery(`(?s)FROM account_quota_window_history\s+WHERE status = 'active' AND id > \$1\s+ORDER BY id ASC\s+LIMIT \$2`).
-		WithArgs(int64(5), 100).
+	cursorEnd := now.Add(-time.Hour)
+	mock.ExpectQuery(`(?s)FROM account_quota_window_history\s+WHERE status = 'active' AND window_end <= \$1::timestamptz\s+AND \(window_end, id\) > \(\$2::timestamptz, \$3::bigint\)\s+ORDER BY window_end ASC, id ASC\s+LIMIT \$4`).
+		WithArgs(now, cursorEnd, int64(5), 100).
 		WillReturnRows(sqlmock.NewRows(quotaWindowHistoryTestColumns).AddRow(
 			int64(6), int64(7), "anthropic", "5h", winStart, now,
 			82.0, 80.0, false, int64(5), int64(5000), int64(3000), int64(2000), int64(0), int64(0),
 			0.5, 0.6, []byte(breakdownJSON), "active", nil, winStart, now,
 		))
-	activeRows, err := repo.ListActiveQuotaWindowHistory(context.Background(), 5, 100)
+	activeRows, err := repo.ListDueQuotaWindowHistory(context.Background(), now, service.QuotaWindowCursor{WindowEnd: cursorEnd, ID: 5}, 100)
 	require.NoError(t, err)
 	require.Len(t, activeRows, 1)
 	require.Equal(t, int64(6), activeRows[0].ID)
