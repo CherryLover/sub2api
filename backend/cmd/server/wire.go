@@ -82,6 +82,7 @@ func provideCleanup(
 	proxyExpiry *service.ProxyExpiryService,
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
+	accountQuotaWindow *service.AccountQuotaWindowWorker,
 	pricing *service.PricingService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
@@ -205,6 +206,12 @@ func provideCleanup(
 			{"IdempotencyCleanupService", func() error {
 				if idempotencyCleanup != nil {
 					idempotencyCleanup.Stop()
+				}
+				return nil
+			}},
+			{"AccountQuotaWindowWorker", func() error {
+				if accountQuotaWindow != nil {
+					accountQuotaWindow.Stop()
 				}
 				return nil
 			}},

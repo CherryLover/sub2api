@@ -34,14 +34,15 @@ func (h *AccountHandler) GetQuotaWindowHistory(c *gin.Context) {
 		return
 	}
 
+	if h.accountUsageService == nil {
+		response.InternalError(c, "account usage service unavailable")
+		return
+	}
+
 	ctx := c.Request.Context()
 	account, err := h.adminService.GetAccount(ctx, accountID)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return
-	}
-	if h.accountUsageService == nil {
-		response.InternalError(c, "account usage service unavailable")
 		return
 	}
 

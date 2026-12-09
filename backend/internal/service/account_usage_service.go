@@ -339,6 +339,11 @@ type AccountUsageService struct {
 	// AccountUsageService 不能直接持有 *OpenAIGatewayService，否则构造期成环。
 	// 允许为 nil —— 单测和任何没接线的调用方都必须能安全跑完自愈。
 	schedulingBlockClearer AccountSchedulingBlockClearer
+
+	// quotaWindowRepo / quotaWindowWorker 由 ProvideAccountQuotaWindowWorker 通过
+	// SetQuotaWindowHistory 回填：前者服务周期历史查询，后者异步记录 5h/7d 水位。均允许为 nil。
+	quotaWindowRepo   AccountQuotaWindowHistoryRepository
+	quotaWindowWorker *AccountQuotaWindowWorker
 }
 
 // AccountSchedulingBlockClearer 由 *OpenAIGatewayService 实现：拆掉某个账号的进程内运行时停调。
@@ -540,7 +545,7 @@ func (s *AccountUsageService) getUsageForAccountInternal(ctx context.Context, ac
 		// 6. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值
 		s.syncActiveToPassive(ctx, account.ID, usage)
 
-		s.ObserveAccountQuotaWindows(ctx, account, usage, false)
+		s.observeQuotaWindows(account, usage)
 		s.tryClearRecoverableAccountError(ctx, account)
 		return usage, nil
 	}
@@ -554,7 +559,7 @@ func (s *AccountUsageService) getUsageForAccountInternal(ctx context.Context, ac
 		if populateWindowStats {
 			s.addWindowStats(ctx, account, usage)
 		}
-		s.ObserveAccountQuotaWindows(ctx, account, usage, false)
+		s.observeQuotaWindows(account, usage)
 		return usage, nil
 	}
 
@@ -708,7 +713,7 @@ func (s *AccountUsageService) getPassiveUsageForAccountInternal(ctx context.Cont
 		applySyntheticWindowStats(info, account.Extra)
 	}
 
-	s.ObserveAccountQuotaWindows(ctx, account, info, false)
+	s.observeQuotaWindows(account, info)
 	return info, nil
 }
 
@@ -856,7 +861,7 @@ func (s *AccountUsageService) getOpenAIUsageInternal(ctx context.Context, accoun
 		s.populateWindowStatsForAccount(ctx, account, usage, now)
 	}
 
-	s.ObserveAccountQuotaWindows(ctx, account, usage, false)
+	s.observeQuotaWindows(account, usage)
 	return usage, nil
 }
 
