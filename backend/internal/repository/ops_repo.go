@@ -419,8 +419,8 @@ SELECT
   e.routing_diagnosis::text,
   COALESCE(e.status_code, 0),
   e.upstream_status_code,
-  COALESCE(e.error_reason, ),
-  COALESCE(e.upstream_error_message, )
+  COALESCE(e.error_reason, ''),
+  COALESCE(e.upstream_error_message, '')
 FROM ops_error_logs e
 LEFT JOIN accounts a ON e.account_id = a.id
 LEFT JOIN groups g ON e.group_id = g.id
@@ -667,7 +667,7 @@ SELECT
   e.request_body_bytes,
   e.routing_diagnosis::text,
   COALESCE(e.status_code, 0),
-  COALESCE(e.error_reason, )
+  COALESCE(e.error_reason, '')
 FROM ops_error_logs e
 LEFT JOIN users u ON e.user_id = u.id
 LEFT JOIN accounts a ON e.account_id = a.id
