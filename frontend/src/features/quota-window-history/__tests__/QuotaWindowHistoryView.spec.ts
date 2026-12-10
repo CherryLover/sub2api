@@ -288,7 +288,7 @@ describe('QuotaWindowHistoryView', () => {
     expect(wrapper.find('[data-test="cooldown-toggle"]').exists()).toBe(false)
     const rows = wrapper.findAll('[data-test="cooldown-row"]')
     expect(rows).toHaveLength(3)
-    // 最早到期的排最前：默认 5s 的 502
+    // 最早到期的排最前：默认冷却的 502
     expect(rows[0].text()).toContain('gpt-default')
     expect(rows[0].text()).toContain('upstream_502_overloaded')
     expect(rows[0].text()).toContain('admin.accounts.modelCooldown.source.default')

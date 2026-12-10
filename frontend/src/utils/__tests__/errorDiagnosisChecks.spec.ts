@@ -5,10 +5,8 @@ import {
   accountCooldown,
   accountVerdicts,
   cooldownReasonLabel,
-  formatCountdown,
   formatPct,
   headersText,
-  remainingMs,
   waitSourceLabel
 } from '../errorDiagnosisChecks'
 import { groupAccountsDiagnosisFixture } from '@/components/admin/usage/__tests__/routingFixtures'
@@ -89,17 +87,13 @@ describe('labels and formatting', () => {
   it('labels wait sources', () => {
     expect(waitSourceLabel(t, 'header:retry-after-ms')).toBe('waitSource.header{"name":"retry-after-ms"}')
     expect(waitSourceLabel(t, 'body:headers.retry-after')).toBe('waitSource.body{"name":"headers.retry-after"}')
+    // 默认冷却时长可配置：不写死 5s，知道实际时长就带上
     expect(waitSourceLabel(t, 'default')).toBe('waitSource.default')
+    expect(waitSourceLabel(t, 'default', 30)).toBe('waitSource.defaultFor{"n":30}')
     expect(waitSourceLabel(t, '')).toBe('')
   })
 
-  it('formats countdowns and percentages', () => {
-    expect(formatCountdown(4_999)).toBe('5s')
-    expect(formatCountdown(245_000)).toBe('4m 05s')
-    expect(formatCountdown(3_725_000)).toBe('1h 02m')
-    expect(formatCountdown(-1)).toBe('0s')
-    expect(remainingMs('2026-12-09T09:35:05Z', NOW)).toBe(5000)
-    expect(remainingMs('garbage', NOW)).toBeNull()
+  it('formats percentages', () => {
     expect(formatPct(42.4)).toBe('42%')
     expect(formatPct(null)).toBe('')
   })

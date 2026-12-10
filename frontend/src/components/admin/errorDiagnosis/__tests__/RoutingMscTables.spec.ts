@@ -73,7 +73,7 @@ describe('表一 · 分组账号逐项检查', () => {
     expect(cooldown()[0].get('[data-test="cooldown-countdown"]').text()).toBe('剩 4m 05s')
     expect(cooldown()[0].get('[data-test="cooldown-detail"]').text()).toBe('上游 502 过载 · 响应头 retry-after')
     expect(cooldown()[1].get('[data-test="cooldown-countdown"]').text()).toBe('剩 5s')
-    expect(cooldown()[1].get('[data-test="cooldown-detail"]').text()).toBe('上游 429 · 上游未给等待时间，默认 5s')
+    expect(cooldown()[1].get('[data-test="cooldown-detail"]').text()).toBe('上游 429 · 上游未给等待时间，按默认冷却')
 
     vi.advanceTimersByTime(1000)
     await nextTick()
@@ -108,7 +108,7 @@ describe('表二 · 尝试路径', () => {
     expect(items).toHaveLength(2)
 
     expect(items[0].get('[data-test="attempt-status"]').text()).toBe('上游 429')
-    expect(items[0].get('[data-test="attempt-wait-source"]').text()).toBe('上游未给等待时间，默认 5s')
+    expect(items[0].get('[data-test="attempt-wait-source"]').text()).toBe('上游未给等待时间，按默认冷却')
     expect(items[0].get('[data-test="attempt-next"]').text()).toBe('→ 换下一个')
     expect(items[0].find('[data-test="attempt-headers-toggle"]').exists()).toBe(false)
 

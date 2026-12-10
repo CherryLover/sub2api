@@ -41,7 +41,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/quota-window-history/__tests__/QuotaWindowHistoryView.spec.ts \
 	src/components/account/__tests__/AccountCooldownNotice.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.expiry.spec.ts \
-	src/utils/__tests__/modelCooldown.spec.ts
+	src/utils/__tests__/modelCooldown.spec.ts \
+	src/utils/__tests__/cooldownTime.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend

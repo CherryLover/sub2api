@@ -11,6 +11,8 @@
 
 import type { Account, LastCooldownEvent, ModelCooldownRecord } from '@/types'
 
+import { parseMs } from './cooldownTime'
+
 export type { LastCooldownEvent, ModelCooldownRecord }
 
 export interface ActiveCooldown {
@@ -19,7 +21,7 @@ export interface ActiveCooldown {
   record: ModelCooldownRecord
 }
 
-/** 上游等待时间的可展示形态：isDefault=true 表示上游没给，走了默认 5s */
+/** 上游等待时间的可展示形态：isDefault=true 表示上游没给，走了（可配置的）默认冷却 */
 export interface CooldownWait {
   seconds: number | null
   source: string | null
@@ -31,11 +33,6 @@ export const DEFAULT_COOLDOWN_SOURCE = 'default'
 type AccountLike = Pick<Account, 'extra'> | null | undefined
 
 /* ---------- 基础读取 ---------- */
-
-export function parseMs(value: string | null | undefined): number {
-  const ts = Date.parse(value ?? '')
-  return Number.isFinite(ts) ? ts : Number.NaN
-}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -74,7 +71,7 @@ export function cooldownStatusCode(record: ModelCooldownRecord | null | undefine
   return match ? Number(match[1]) : null
 }
 
-/** 等待时长：上游给了就用上游值；否则以 reset - limited 推算（旧记录 / 默认值） */
+/** 等待时长：上游给了就用上游值；否则以 reset - limited 推算实际冷却（默认值可在设置里改，不能写死） */
 export function cooldownWait(record: ModelCooldownRecord | null | undefined): CooldownWait {
   const source = record?.retry_after_source || null
   const isDefault = source === DEFAULT_COOLDOWN_SOURCE
@@ -84,20 +81,6 @@ export function cooldownWait(record: ModelCooldownRecord | null | undefined): Co
   const span = parseMs(record?.rate_limit_reset_at) - parseMs(record?.rate_limited_at)
   const seconds = Number.isFinite(span) && span >= 0 ? Math.round(span / 1000) : null
   return { seconds, source: isDefault ? null : source, isDefault }
-}
-
-/** 剩余时间的紧凑格式：秒级精度，冷却常只有 5s，分钟级的 formatCountdown 会显示成 0m */
-export function formatRemaining(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '0s'
-  const total = Math.ceil(ms / 1000)
-  const d = Math.floor(total / 86400)
-  const h = Math.floor((total % 86400) / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  if (d > 0) return `${d}d ${h}h`
-  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`
-  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`
-  return `${s}s`
 }
 
 /** 行级指纹：自动刷新据此判断冷却状态是否变化（extra 是对象，引用比较不可靠） */

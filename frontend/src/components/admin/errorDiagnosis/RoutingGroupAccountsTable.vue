@@ -147,7 +147,8 @@ import {
   isProblemRow,
   type GroupAccountRow
 } from '@/utils/errorDiagnosis'
-import { accountCooldown, accountVerdicts, formatPct, remainingMs } from '@/utils/errorDiagnosisChecks'
+import { remainingMs } from '@/utils/cooldownTime'
+import { accountCooldown, accountVerdicts, formatPct } from '@/utils/errorDiagnosisChecks'
 import CheckMark from './CheckMark.vue'
 import CooldownBadge from './CooldownBadge.vue'
 

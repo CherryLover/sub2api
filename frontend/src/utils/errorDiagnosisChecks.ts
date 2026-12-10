@@ -3,11 +3,12 @@
 //  ----------------------------------------------------------------------------
 //    1. 逐项检查   accountVerdicts     后端 checks 优先；旧记录按 stage / reason / 关卡推断
 //    2. 模型冷却   accountCooldown     账号快照优先；缺省回退到该账号最后一次尝试
-//    3. 文案       冷却原因 / 等待来源 / 倒计时 / 响应头
+//    3. 文案       冷却原因 / 等待来源 / 响应头（时间计算统一在 cooldownTime.ts）
 //  每一项检查是三值：true ✓ / false ✗ / null —（旧记录没有这项信息）。
 // ============================================================================
 import type { RoutingAttempt, RoutingGate } from '@/types'
 import type { GroupAccountRow } from './errorDiagnosis'
+import { remainingMs } from './cooldownTime'
 
 type Translate = (key: string, params?: Record<string, unknown>) => string
 
@@ -123,8 +124,7 @@ export interface CooldownView {
 }
 
 function isFuture(iso: string | null | undefined, now: number): boolean {
-  const at = iso ? Date.parse(iso) : NaN
-  return Number.isFinite(at) && at > now
+  return (remainingMs(iso, now) ?? 0) > 0
 }
 
 function lastCooldownAttempt(accountId: number, attempts: RoutingAttempt[]): RoutingAttempt | undefined {
@@ -157,30 +157,17 @@ export function cooldownReasonLabel(t: Translate, reason: string | null | undefi
 
 const WAIT_SOURCE = /^(header|body):(.+)$/
 
-/** header:retry-after → 响应头 retry-after；default → 未给出等待时间 */
-export function waitSourceLabel(t: Translate, source: string | null | undefined): string {
+/**
+ * header:retry-after → 响应头 retry-after；default → 默认冷却（时长可配置，不写死）。
+ * seconds：已知的实际冷却秒数（cooldown_until − 失败时刻），未知时只说“默认冷却”。
+ */
+export function waitSourceLabel(t: Translate, source: string | null | undefined, seconds?: number | null): string {
   const raw = String(source || '')
-  if (raw === 'default') return t(`${NS}.waitSource.default`)
+  if (raw === 'default') {
+    return typeof seconds === 'number' ? t(`${NS}.waitSource.defaultFor`, { n: seconds }) : t(`${NS}.waitSource.default`)
+  }
   const m = WAIT_SOURCE.exec(raw)
   return m ? t(`${NS}.waitSource.${m[1]}`, { name: m[2] }) : raw
-}
-
-/** 剩余毫秒；时间无效返回 null，已过返回 ≤0 */
-export function remainingMs(iso: string | null | undefined, now: number): number | null {
-  const at = iso ? Date.parse(iso) : NaN
-  return Number.isFinite(at) ? at - now : null
-}
-
-const pad = (n: number) => String(n).padStart(2, '0')
-
-/** 秒级倒计时：1h 02m / 4m 05s / 12s */
-export function formatCountdown(ms: number): string {
-  const total = Math.max(0, Math.ceil(ms / 1000))
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  if (h > 0) return `${h}h ${pad(m)}m`
-  return m > 0 ? `${m}m ${pad(s)}s` : `${s}s`
 }
 
 export function formatPct(pct: number | null | undefined): string {

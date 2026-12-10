@@ -5,7 +5,6 @@ import {
   cooldownFingerprint,
   cooldownStatusCode,
   cooldownWait,
-  formatRemaining,
   hasActiveModelCooldown,
   listActiveCooldowns,
   readLastCooldownEvent
@@ -59,14 +58,6 @@ describe('modelCooldown', () => {
       isDefault: false
     })
     expect(cooldownWait({})).toEqual({ seconds: null, source: null, isDefault: false })
-  })
-
-  it('formats remaining time with second precision', () => {
-    expect(formatRemaining(-1)).toBe('0s')
-    expect(formatRemaining(4_200)).toBe('5s')
-    expect(formatRemaining(65_000)).toBe('1m 05s')
-    expect(formatRemaining(2 * 3600_000 + 3 * 60_000)).toBe('2h 03m')
-    expect(formatRemaining(26 * 3600_000)).toBe('1d 2h')
   })
 
   it('fingerprint changes when cooldown state changes', () => {

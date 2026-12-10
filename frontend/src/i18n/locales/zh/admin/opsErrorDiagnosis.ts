@@ -109,7 +109,8 @@ export default {
   waitSource: {
     header: '响应头 {name}',
     body: '响应体 {name}',
-    default: '上游未给等待时间，默认 5s'
+    default: '上游未给等待时间，按默认冷却',
+    defaultFor: '上游未给等待时间，默认冷却 {n}s'
   },
   headers: {
     title: '上游响应头（{n}）',
