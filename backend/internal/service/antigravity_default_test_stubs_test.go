@@ -7,11 +7,6 @@ import (
 	"time"
 )
 
-type defaultRateLimitCall struct {
-	accountID int64
-	resetAt   time.Time
-}
-
 type defaultModelRateLimitCall struct {
 	accountID int64
 	modelKey  string
@@ -25,14 +20,8 @@ type defaultExtraUpdateCall struct {
 
 type stubAntigravityAccountRepo struct {
 	AccountRepository
-	rateCalls           []defaultRateLimitCall
 	modelRateLimitCalls []defaultModelRateLimitCall
 	extraUpdateCalls    []defaultExtraUpdateCall
-}
-
-func (s *stubAntigravityAccountRepo) SetRateLimited(_ context.Context, id int64, resetAt time.Time) error {
-	s.rateCalls = append(s.rateCalls, defaultRateLimitCall{accountID: id, resetAt: resetAt})
-	return nil
 }
 
 func (s *stubAntigravityAccountRepo) SetModelRateLimit(_ context.Context, id int64, modelKey string, resetAt time.Time, _ ...string) error {

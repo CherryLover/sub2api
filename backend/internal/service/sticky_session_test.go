@@ -120,24 +120,24 @@ func TestShouldClearStickySession(t *testing.T) {
 			want:           false,
 		},
 		{
-			name: "overloaded account",
+			name: "legacy overload column ignored",
 			account: &Account{
 				Status:        StatusActive,
 				Schedulable:   true,
 				OverloadUntil: &future,
 			},
 			requestedModel: "",
-			want:           true,
+			want:           false, // 遗留账号级列已废弃，不再清粘性
 		},
 		{
-			name: "account-level rate limited",
+			name: "legacy account-level rate limit column ignored",
 			account: &Account{
 				Status:           StatusActive,
 				Schedulable:      true,
 				RateLimitResetAt: &future,
 			},
 			requestedModel: "",
-			want:           true,
+			want:           false, // 遗留账号级列已废弃，不再清粘性
 		},
 	}
 

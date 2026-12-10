@@ -109,7 +109,7 @@ func (r *grokCredentialHandlerRepo) SetTempUnschedulable(_ context.Context, id i
 	return nil
 }
 
-func (r *grokCredentialHandlerRepo) SetRateLimited(_ context.Context, id int64, resetAt time.Time) error {
+func (r *grokCredentialHandlerRepo) SetModelRateLimit(_ context.Context, id int64, _ string, resetAt time.Time, _ ...string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rateLimitIDs = append(r.rateLimitIDs, id)
@@ -123,18 +123,6 @@ func (r *grokCredentialHandlerRepo) SetRateLimited(_ context.Context, id int64, 
 		r.accounts[i].RateLimitResetAt = &value
 	}
 	return nil
-}
-
-func (r *grokCredentialHandlerRepo) SetRateLimitedIfLater(ctx context.Context, id int64, resetAt time.Time) error {
-	r.mu.Lock()
-	for i := range r.accounts {
-		if r.accounts[i].ID == id && r.accounts[i].RateLimitResetAt != nil && !resetAt.After(*r.accounts[i].RateLimitResetAt) {
-			r.mu.Unlock()
-			return nil
-		}
-	}
-	r.mu.Unlock()
-	return r.SetRateLimited(ctx, id, resetAt)
 }
 
 func (r *grokCredentialHandlerRepo) SetGrokCredentialErrorIfMatch(

@@ -70,12 +70,13 @@ func TestListSchedulableAccountLoadsUsesSingleProjectionQuery(t *testing.T) {
 		"temp_unschedulable_until",
 		"expires_at",
 		"auto_pause_on_expired",
-		"overload_until",
-		"rate_limit_reset_at",
 		"deleted_at",
 	} {
 		require.Contains(t, normalized, predicateColumn)
 	}
+	// 账号级限流列已废弃：调度投影不得再按它们过滤。
+	require.NotContains(t, normalized, "overload_until")
+	require.NotContains(t, normalized, "rate_limit_reset_at")
 	_, orderClause, hasOrder := strings.Cut(normalized, " ORDER BY ")
 	require.True(t, hasOrder, "projection query must preserve schedulable account order: %s", normalized)
 	require.Contains(t, orderClause, `"priority" ASC`)

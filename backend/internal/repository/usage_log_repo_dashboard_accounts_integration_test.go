@@ -25,13 +25,19 @@ func (s *UsageLogRepoSuite) TestGetDashboardStats_NormalAccountsMatchesScheduler
 	// 唯一应当计入"正常"的账号。
 	mustCreateAccount(s.T(), s.client, &service.Account{Name: "dash-healthy"})
 
+	// 某个模型正在冷却的账号整体仍可调度（计入"正常"），同时计入"限流"。
+	mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "dash-model-cooling",
+		Extra: map[string]any{"model_rate_limits": map[string]any{
+			"gpt-5.5": map[string]any{"rate_limit_reset_at": future.UTC().Format(time.RFC3339)},
+		}},
+	})
+	// 遗留的账号级过载列已废弃：不再排除。
+	mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "dash-legacy-overloaded", OverloadUntil: &future,
+	})
+
 	// 以下每一个都不可调度，全都必须被排除。
-	mustCreateAccount(s.T(), s.client, &service.Account{
-		Name: "dash-rate-limited", RateLimitedAt: &past, RateLimitResetAt: &future,
-	})
-	mustCreateAccount(s.T(), s.client, &service.Account{
-		Name: "dash-overloaded", OverloadUntil: &future,
-	})
 	mustCreateAccount(s.T(), s.client, &service.Account{
 		Name: "dash-error", Status: service.StatusError,
 	})
@@ -59,9 +65,12 @@ func (s *UsageLogRepoSuite) TestGetDashboardStats_NormalAccountsMatchesScheduler
 		Save(s.ctx)
 	s.Require().NoError(err)
 
-	// 限流窗口已经过去：不再算限流，应回到"正常"。
+	// 模型冷却已经过期：不再算限流。
 	staleLimit := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name: "dash-rate-limit-expired", RateLimitedAt: &past, RateLimitResetAt: &past,
+		Name: "dash-model-cooling-expired",
+		Extra: map[string]any{"model_rate_limits": map[string]any{
+			"gpt-5.5": map[string]any{"rate_limit_reset_at": past.UTC().Format(time.RFC3339)},
+		}},
 	})
 	s.Require().NotNil(staleLimit)
 
@@ -69,19 +78,10 @@ func (s *UsageLogRepoSuite) TestGetDashboardStats_NormalAccountsMatchesScheduler
 	s.Require().NoError(err)
 
 	s.Require().EqualValues(8, after.TotalAccounts-before.TotalAccounts)
-	// 只有 healthy + expired-no-autopause + rate-limit-expired 这三个仍可调度。
-	// 限流中 / 过载中 / 异常 / 临时停调 / 已过期这五个都必须被排除。
-	s.Require().EqualValues(3, after.NormalAccounts-before.NormalAccounts)
+	// healthy + model-cooling + legacy-overloaded + expired-no-autopause + cooling-expired 仍可调度；
+	// 异常 / 临时停调 / 已过期这三个必须被排除。
+	s.Require().EqualValues(5, after.NormalAccounts-before.NormalAccounts)
 	s.Require().EqualValues(1, after.ErrorAccounts-before.ErrorAccounts)
 	s.Require().EqualValues(1, after.RateLimitAccounts-before.RateLimitAccounts)
-	s.Require().EqualValues(1, after.OverloadAccounts-before.OverloadAccounts)
-
-	// 正常与限流/过载不得重复计数：这批 8 个账号里，被归入这四类的加起来不能超过 8。
-	s.Require().LessOrEqual(
-		(after.NormalAccounts-before.NormalAccounts)+
-			(after.ErrorAccounts-before.ErrorAccounts)+
-			(after.RateLimitAccounts-before.RateLimitAccounts)+
-			(after.OverloadAccounts-before.OverloadAccounts),
-		after.TotalAccounts-before.TotalAccounts,
-	)
+	s.Require().EqualValues(0, after.OverloadAccounts-before.OverloadAccounts)
 }

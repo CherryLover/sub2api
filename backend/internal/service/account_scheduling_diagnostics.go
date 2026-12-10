@@ -174,18 +174,6 @@ func diagnoseAccountPersistedSchedulingBlocks(a *Account, now time.Time) []Accou
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		blocks = append(blocks, AccountSchedulingBlock{Source: AccountSchedulingBlockExpired})
 	}
-	if a.OverloadUntil != nil && now.Before(*a.OverloadUntil) {
-		blocks = append(blocks, AccountSchedulingBlock{
-			Source: AccountSchedulingBlockOverloaded,
-			Until:  diagnosisTimePtr(*a.OverloadUntil),
-		})
-	}
-	if a.RateLimitResetAt != nil && now.Before(*a.RateLimitResetAt) {
-		blocks = append(blocks, AccountSchedulingBlock{
-			Source: AccountSchedulingBlockRateLimited,
-			Until:  diagnosisTimePtr(*a.RateLimitResetAt),
-		})
-	}
 	if a.TempUnschedulableUntil != nil && now.Before(*a.TempUnschedulableUntil) {
 		blocks = append(blocks, AccountSchedulingBlock{
 			Source: AccountSchedulingBlockTempUnschedulable,

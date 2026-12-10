@@ -459,7 +459,7 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 				mustCreateAccount(s.T(), client, &service.Account{Name: "active-normal", Status: service.StatusActive})
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
 				err := client.Account.UpdateOneID(rateLimited.ID).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(10 * time.Minute))).
 					Exec(context.Background())
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
@@ -473,10 +473,11 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 					Exec(context.Background())
 				s.Require().NoError(err)
 			},
-			status:    service.StatusActive,
-			wantCount: 1,
+			status: service.StatusActive,
+			// 模型冷却不让账号整体退出调度：active 筛选包含它。
+			wantCount: 2,
 			validate: func(accounts []service.Account) {
-				s.Require().Equal("active-normal", accounts[0].Name)
+				s.Require().ElementsMatch([]string{"active-normal", "active-rate-limited"}, []string{accounts[0].Name, accounts[1].Name})
 			},
 		},
 		{
@@ -491,7 +492,7 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
 				err = client.Account.UpdateOneID(rateLimited.ID).
 					SetSchedulable(false).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(10 * time.Minute))).
 					Exec(context.Background())
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
@@ -501,10 +502,11 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 					Exec(context.Background())
 				s.Require().NoError(err)
 			},
-			status:    "unschedulable",
-			wantCount: 1,
+			status: "unschedulable",
+			// 手动停调 + 模型冷却仍是"手动停调"；临时停调的账号被排除。
+			wantCount: 2,
 			validate: func(accounts []service.Account) {
-				s.Require().Equal("active-unsched", accounts[0].Name)
+				s.Require().ElementsMatch([]string{"active-unsched", "active-rate-limited"}, []string{accounts[0].Name, accounts[1].Name})
 			},
 		},
 		{
@@ -512,12 +514,12 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 			setup: func(client *dbent.Client) {
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
 				err := client.Account.UpdateOneID(rateLimited.ID).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(10 * time.Minute))).
 					Exec(context.Background())
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
 				err = client.Account.UpdateOneID(tempUnsched.ID).
-					SetRateLimitResetAt(time.Now().Add(20 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(20 * time.Minute))).
 					SetTempUnschedulableUntil(time.Now().Add(15 * time.Minute)).
 					Exec(context.Background())
 				s.Require().NoError(err)
@@ -748,7 +750,8 @@ func (s *AccountRepoSuite) TestListSchedulable() {
 	s.Require().NoError(err, "ListSchedulable")
 	ids := idsOfAccounts(sched)
 	s.Require().Contains(ids, okAcc.ID)
-	s.Require().NotContains(ids, overloaded.ID)
+	// 遗留的账号级过载列已废弃，不再参与调度过滤。
+	s.Require().Contains(ids, overloaded.ID)
 }
 
 func (s *AccountRepoSuite) TestListSchedulableByGroupID_TimeBoundaries_And_StatusUpdates() {
@@ -762,21 +765,18 @@ func (s *AccountRepoSuite) TestListSchedulableByGroupID_TimeBoundaries_And_Statu
 	overloaded := mustCreateAccount(s.T(), s.client, &service.Account{Name: "over", Schedulable: true, OverloadUntil: &future})
 	mustBindAccountToGroup(s.T(), s.client, overloaded.ID, group.ID, 1)
 
+	// 模型冷却不会让账号整体退出调度（冷却粒度 = 账号 × 模型）。
 	rateLimited := mustCreateAccount(s.T(), s.client, &service.Account{Name: "rl", Schedulable: true})
 	mustBindAccountToGroup(s.T(), s.client, rateLimited.ID, group.ID, 1)
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, rateLimited.ID, now.Add(10*time.Minute)), "SetRateLimited")
+	s.Require().NoError(s.repo.SetModelCooldown(s.ctx, rateLimited.ID, service.ModelCooldown{
+		Scope: "claude-sonnet-4-5", Until: now.Add(10 * time.Minute), Reason: service.ModelCooldownReasonUpstream429, StatusCode: 429,
+	}), "SetModelCooldown")
 
 	s.Require().NoError(s.repo.SetError(s.ctx, overloaded.ID, "boom"), "SetError")
 
 	sched, err := s.repo.ListSchedulableByGroupID(s.ctx, group.ID)
 	s.Require().NoError(err, "ListSchedulableByGroupID")
-	s.Require().Len(sched, 1, "expected only ok account schedulable")
-	s.Require().Equal(okAcc.ID, sched[0].ID)
-
-	s.Require().NoError(s.repo.ClearRateLimit(s.ctx, rateLimited.ID), "ClearRateLimit")
-	sched2, err := s.repo.ListSchedulableByGroupID(s.ctx, group.ID)
-	s.Require().NoError(err, "ListSchedulableByGroupID after ClearRateLimit")
-	s.Require().Len(sched2, 2, "expected 2 schedulable accounts after ClearRateLimit")
+	s.Require().ElementsMatch([]int64{okAcc.ID, rateLimited.ID}, idsOfAccounts(sched))
 }
 
 func (s *AccountRepoSuite) TestListSchedulableByPlatform() {
@@ -840,211 +840,20 @@ func (s *AccountRepoSuite) TestBulkUpdate_SyncSchedulerSnapshotOnDisabled() {
 
 // --- SetOverloaded / SetRateLimited / ClearRateLimit ---
 
-func (s *AccountRepoSuite) TestSetOverloaded() {
-	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-over"})
-	until := time.Date(2025, 6, 15, 12, 0, 0, 0, time.UTC)
-	cacheRecorder := &schedulerCacheRecorder{}
-	s.repo.schedulerCache = cacheRecorder
-
-	s.Require().NoError(s.repo.SetOverloaded(s.ctx, account.ID, until))
-
-	got, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(got.OverloadUntil)
-	s.Require().WithinDuration(until, *got.OverloadUntil, time.Second)
-	s.Require().Len(cacheRecorder.setAccounts, 1)
-	s.Require().Equal(account.ID, cacheRecorder.setAccounts[0].ID)
-	s.Require().NotNil(cacheRecorder.setAccounts[0].OverloadUntil)
-	s.Require().WithinDuration(until, *cacheRecorder.setAccounts[0].OverloadUntil, time.Second)
-}
-
-func (s *AccountRepoSuite) TestSetRateLimited() {
-	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-rl"})
-	resetAt := time.Date(2025, 6, 15, 14, 0, 0, 0, time.UTC)
-
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, account.ID, resetAt))
-
-	got, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(got.RateLimitedAt)
-	s.Require().NotNil(got.RateLimitResetAt)
-	s.Require().WithinDuration(resetAt, *got.RateLimitResetAt, time.Second)
-}
-
-func (s *AccountRepoSuite) TestSetRateLimitedIfLaterDoesNotShortenReset() {
-	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-rl-monotonic"})
-	later := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
-	earlier := time.Now().Add(5 * time.Minute).UTC().Truncate(time.Second)
-	cacheRecorder := &schedulerCacheRecorder{}
-	s.repo.schedulerCache = cacheRecorder
-
-	s.Require().NoError(s.repo.SetRateLimitedIfLater(s.ctx, account.ID, later))
-	s.Require().NoError(s.repo.SetRateLimitedIfLater(s.ctx, account.ID, earlier))
-
-	got, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(got.RateLimitResetAt)
-	s.Require().WithinDuration(later, *got.RateLimitResetAt, time.Second)
-	s.Require().Len(cacheRecorder.setAccounts, 2)
-	s.Require().NotNil(cacheRecorder.setAccounts[1].RateLimitResetAt)
-	s.Require().WithinDuration(later, *cacheRecorder.setAccounts[1].RateLimitResetAt, time.Second)
-}
-
-func (s *AccountRepoSuite) TestClearRateLimitIfObservedProtectsRearmed429Generation() {
-	account := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:     "acc-rl-conditional-clear",
-		Platform: service.PlatformGrok,
-		Type:     service.AccountTypeOAuth,
-	})
-	firstReset := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
-	rearmedReset := time.Now().Add(5 * time.Minute).UTC().Truncate(time.Second)
-
-	s.Require().NoError(s.repo.SetRateLimitedIfLater(s.ctx, account.ID, firstReset))
-	staleGeneration, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(staleGeneration.RateLimitedAt)
-	s.Require().NotNil(staleGeneration.RateLimitResetAt)
-	cleared, err := s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, *staleGeneration.RateLimitedAt, *staleGeneration.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().True(cleared)
-
-	// A newer generation may legitimately re-arm a shorter boundary after the
-	// first generation was cleared. The stale success must not erase it.
-	s.Require().NoError(s.repo.SetRateLimitedIfLater(s.ctx, account.ID, rearmedReset))
-	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, *staleGeneration.RateLimitedAt, *staleGeneration.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().False(cleared)
-
-	got, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(got.RateLimitedAt)
-	s.Require().NotNil(got.RateLimitResetAt)
-	s.Require().WithinDuration(rearmedReset, *got.RateLimitResetAt, time.Second)
-
-	// An admin can retype the row while the successful OAuth request is still
-	// in flight. The stale OAuth recovery must not cross into API-key state even
-	// when both observed timestamps still match.
-	_, err = s.client.Account.UpdateOneID(account.ID).
-		SetType(service.AccountTypeAPIKey).
-		Save(s.ctx)
-	s.Require().NoError(err)
-	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, *got.RateLimitedAt, *got.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().False(cleared)
-
-	retyped, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().Equal(service.AccountTypeAPIKey, retyped.Type)
-	s.Require().NotNil(retyped.RateLimitedAt)
-	s.Require().NotNil(retyped.RateLimitResetAt)
-	s.Require().WithinDuration(rearmedReset, *retyped.RateLimitResetAt, time.Second)
-}
-
-// TestClearOpenAIRateLimitIfObservedIsGenerationScopedAndKeepsOverload 锁住 OpenAI 自愈
-// 使用的条件清除原语的两条性质：
-//
-//  1. 代际作用域：codex usage probe 最长飞 15s，期间真实 429 可能写入一条新的、正确的封锁。
-//     只匹配探针发起前观测到的那一代，代际变了就什么都不做（否则是丢失更新）。
-//  2. 不碰 overload_until：529 过载冷却由 SetOverloaded 独立写入并独立参与 IsSchedulable()，
-//     与 codex 的 5h/7d used_percent 毫无关系，自愈无权把它一起抹掉。
-//
-// 同时确认平台/类型作用域：Grok 的入口打不到 OpenAI 行，OpenAI 的入口也打不到 Grok 行。
-func (s *AccountRepoSuite) TestClearOpenAIRateLimitIfObservedIsGenerationScopedAndKeepsOverload() {
-	account := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:     "acc-openai-conditional-clear",
-		Platform: service.PlatformOpenAI,
-		Type:     service.AccountTypeOAuth,
-	})
-	overloadUntil := time.Now().Add(20 * time.Minute).UTC().Truncate(time.Second)
-	firstReset := time.Now().Add(96 * time.Hour).UTC().Truncate(time.Second)
-
-	s.Require().NoError(s.repo.SetOverloaded(s.ctx, account.ID, overloadUntil))
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, account.ID, firstReset))
-	observed, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(observed.RateLimitedAt)
-	s.Require().NotNil(observed.RateLimitResetAt)
-
-	// 探针飞行期间：真实 429 写入了新的一代。
-	newerReset := time.Now().Add(120 * time.Hour).UTC().Truncate(time.Second)
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, account.ID, newerReset))
-
-	cleared, err := s.repo.ClearOpenAIRateLimitIfObserved(s.ctx, account.ID, *observed.RateLimitedAt, *observed.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().False(cleared, "a rate limit written while the probe was in flight must not be erased")
-
-	got, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(got.RateLimitResetAt)
-	s.Require().WithinDuration(newerReset, *got.RateLimitResetAt, time.Second)
-
-	// 现在按当前这一代清除：限流消失，529 过载冷却必须原封不动。
-	cleared, err = s.repo.ClearOpenAIRateLimitIfObserved(s.ctx, account.ID, *got.RateLimitedAt, *got.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().True(cleared)
-
-	healed, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().Nil(healed.RateLimitedAt)
-	s.Require().Nil(healed.RateLimitResetAt)
-	s.Require().NotNil(healed.OverloadUntil, "the 529 overload cooldown must survive the 429 self-heal")
-	s.Require().WithinDuration(overloadUntil, *healed.OverloadUntil, time.Second)
-	s.Require().False(healed.IsSchedulable(), "an account still inside its overload cooldown must not become schedulable")
-}
-
-// TestClearRateLimitIfObservedStaysPlatformScoped 确认两个入口互不串台：
-// Grok 的入口不得清 OpenAI 行，OpenAI 的入口不得清 Grok 行。
-func (s *AccountRepoSuite) TestClearRateLimitIfObservedStaysPlatformScoped() {
-	reset := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
-
-	openaiAccount := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:     "acc-scope-openai",
-		Platform: service.PlatformOpenAI,
-		Type:     service.AccountTypeOAuth,
-	})
-	grokAccount := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:     "acc-scope-grok",
-		Platform: service.PlatformGrok,
-		Type:     service.AccountTypeOAuth,
-	})
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, openaiAccount.ID, reset))
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, grokAccount.ID, reset))
-
-	openaiRow, err := s.repo.GetByID(s.ctx, openaiAccount.ID)
-	s.Require().NoError(err)
-	grokRow, err := s.repo.GetByID(s.ctx, grokAccount.ID)
-	s.Require().NoError(err)
-
-	cleared, err := s.repo.ClearRateLimitIfObserved(s.ctx, openaiAccount.ID, *openaiRow.RateLimitedAt, *openaiRow.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().False(cleared, "the Grok recovery entrypoint must stay pinned to grok+oauth rows")
-
-	cleared, err = s.repo.ClearOpenAIRateLimitIfObserved(s.ctx, grokAccount.ID, *grokRow.RateLimitedAt, *grokRow.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().False(cleared, "the OpenAI recovery entrypoint must stay pinned to openai+oauth rows")
-
-	// 各自的入口仍然照常工作。
-	cleared, err = s.repo.ClearOpenAIRateLimitIfObserved(s.ctx, openaiAccount.ID, *openaiRow.RateLimitedAt, *openaiRow.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().True(cleared)
-	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, grokAccount.ID, *grokRow.RateLimitedAt, *grokRow.RateLimitResetAt)
-	s.Require().NoError(err)
-	s.Require().True(cleared)
-}
-
 func (s *AccountRepoSuite) TestClearRateLimit() {
 	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-clear"})
 	until := time.Now().Add(1 * time.Hour)
-	s.Require().NoError(s.repo.SetOverloaded(s.ctx, account.ID, until))
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, account.ID, until))
+	// 遗留列只可能来自迁移前的数据：直接写库模拟，ClearRateLimit 仍要把它们清掉。
+	_, err := s.client.Account.UpdateOneID(account.ID).SetOverloadUntil(until).SetRateLimitResetAt(until).SetRateLimitedAt(time.Now()).Save(s.ctx)
+	s.Require().NoError(err)
 
 	s.Require().NoError(s.repo.ClearRateLimit(s.ctx, account.ID))
 
-	got, err := s.repo.GetByID(s.ctx, account.ID)
-	s.Require().NoError(err)
-	s.Require().Nil(got.RateLimitedAt)
-	s.Require().Nil(got.RateLimitResetAt)
-	s.Require().Nil(got.OverloadUntil)
+	var legacyLeft bool
+	s.Require().NoError(scanSingleRow(s.ctx, s.repo.sql, `
+		SELECT rate_limited_at IS NOT NULL OR rate_limit_reset_at IS NOT NULL OR overload_until IS NOT NULL
+		FROM accounts WHERE id = $1`, []any{account.ID}, &legacyLeft))
+	s.Require().False(legacyLeft)
 }
 
 func (s *AccountRepoSuite) TestResetQuotaUsedAndClearRateLimitCooldownPreservesOtherRuntimeState() {
@@ -1064,8 +873,6 @@ func (s *AccountRepoSuite) TestResetQuotaUsedAndClearRateLimitCooldownPreservesO
 		},
 	})
 	until := time.Now().Add(1 * time.Hour)
-	s.Require().NoError(s.repo.SetOverloaded(s.ctx, account.ID, until))
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, account.ID, until))
 	s.Require().NoError(s.repo.SetTempUnschedulable(s.ctx, account.ID, until, "preserve-me"))
 
 	cacheRecorder := &schedulerCacheRecorder{}
@@ -1075,10 +882,6 @@ func (s *AccountRepoSuite) TestResetQuotaUsedAndClearRateLimitCooldownPreservesO
 
 	got, err := s.repo.GetByID(s.ctx, account.ID)
 	s.Require().NoError(err)
-	s.Require().Nil(got.RateLimitedAt)
-	s.Require().Nil(got.RateLimitResetAt)
-	s.Require().NotNil(got.OverloadUntil)
-	s.Require().WithinDuration(until, *got.OverloadUntil, time.Second)
 	s.Require().NotNil(got.TempUnschedulableUntil)
 	s.Require().WithinDuration(until, *got.TempUnschedulableUntil, time.Second)
 	s.Require().Equal("preserve-me", got.TempUnschedulableReason)
@@ -1211,13 +1014,9 @@ func (s *AccountRepoSuite) TestClearModelRateLimitIfObserved() {
 	})
 	sparkReset := time.Now().Add(96 * time.Hour).UTC().Truncate(time.Second)
 	solReset := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
-	accountReset := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
-	overloadUntil := time.Now().Add(20 * time.Minute).UTC().Truncate(time.Second)
 
 	s.Require().NoError(s.repo.SetModelRateLimit(s.ctx, account.ID, "gpt-5.3-codex-spark", sparkReset, "openai_dedicated_quota_pool_rate_limited"))
 	s.Require().NoError(s.repo.SetModelRateLimit(s.ctx, account.ID, "gpt-5.6-sol", solReset))
-	s.Require().NoError(s.repo.SetRateLimited(s.ctx, account.ID, accountReset))
-	s.Require().NoError(s.repo.SetOverloaded(s.ctx, account.ID, overloadUntil))
 
 	// 代际不匹配（模拟往返期间被真实 429 改写）：什么都不能删。
 	cleared, err := s.repo.ClearModelRateLimitIfObserved(s.ctx, account.ID, "gpt-5.3-codex-spark", sparkReset.Add(time.Hour))
@@ -1241,13 +1040,6 @@ func (s *AccountRepoSuite) TestClearModelRateLimitIfObserved() {
 	s.Require().True(ok)
 	s.Require().NotContains(limits, "gpt-5.3-codex-spark")
 	s.Require().Contains(limits, "gpt-5.6-sol", "同账号上其它模型的限流不能被连坐")
-
-	// 账号级状态必须原封不动。
-	s.Require().NotNil(healed.RateLimitResetAt)
-	s.Require().WithinDuration(accountReset, *healed.RateLimitResetAt, time.Second)
-	s.Require().NotNil(healed.RateLimitedAt)
-	s.Require().NotNil(healed.OverloadUntil)
-	s.Require().WithinDuration(overloadUntil, *healed.OverloadUntil, time.Second)
 
 	// 调度快照要跟着同步，否则库里解除了、内存里还锁着。
 	s.Require().Len(cacheRecorder.setAccounts, 1)
@@ -1898,4 +1690,49 @@ func idsOfAccounts(accounts []service.Account) []int64 {
 		out = append(out, accounts[i].ID)
 	}
 	return out
+}
+
+func (s *AccountRepoSuite) TestSetModelCooldownWritesEntryAndLastEvent() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-model-cooldown", Schedulable: true})
+	until := time.Now().Add(305 * time.Second).UTC().Truncate(time.Second)
+	wait := 305
+
+	s.Require().NoError(s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{
+		Scope:             "gpt-5.5",
+		Until:             until,
+		Reason:            "upstream_502_overloaded",
+		StatusCode:        502,
+		RetryAfterSeconds: &wait,
+		RetryAfterSource:  service.RetryAfterSourceBodyHeadersRetryMs,
+		Message:           "Our servers are currently overloaded.",
+	}))
+
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	limits, ok := got.Extra["model_rate_limits"].(map[string]any)
+	s.Require().True(ok)
+	entry, ok := limits["gpt-5.5"].(map[string]any)
+	s.Require().True(ok)
+	s.Require().Equal(until.Format(time.RFC3339), entry["rate_limit_reset_at"])
+	s.Require().Equal("upstream_502_overloaded", entry["reason"])
+	s.Require().EqualValues(502, entry["status_code"])
+	s.Require().EqualValues(305, entry["retry_after_seconds"])
+	s.Require().Equal(service.RetryAfterSourceBodyHeadersRetryMs, entry["retry_after_source"])
+	event, ok := got.Extra["last_cooldown_event"].(map[string]any)
+	s.Require().True(ok)
+	s.Require().Equal("gpt-5.5", event["model"])
+	s.Require().True(got.IsSchedulable(), "a model cooldown never makes the account unschedulable")
+
+	// 账号列表的 rate_limited 筛选 = 至少一个模型正在冷却。
+	accounts, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 50}, "", "", "rate_limited", "acc-model-cooldown", 0, "")
+	s.Require().NoError(err)
+	s.Require().Len(accounts, 1)
+	s.Require().Equal(account.ID, accounts[0].ID)
+}
+
+// modelCooldownExtraForRepoTest 构造一条 gpt-5.5 的模型冷却（账号级限流列已废弃）。
+func modelCooldownExtraForRepoTest(until time.Time) map[string]any {
+	return map[string]any{"model_rate_limits": map[string]any{
+		"gpt-5.5": map[string]any{"rate_limit_reset_at": until.UTC().Format(time.RFC3339)},
+	}}
 }

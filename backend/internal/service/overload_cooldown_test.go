@@ -40,13 +40,6 @@ type overloadAccountRepoStub struct {
 	lastOverloadEnd time.Time
 }
 
-func (r *overloadAccountRepoStub) SetOverloaded(_ context.Context, id int64, until time.Time) error {
-	r.overloadCalls++
-	r.lastOverloadID = id
-	r.lastOverloadEnd = until
-	return nil
-}
-
 // ===========================================================================
 // SettingService: GetOverloadCooldownSettings
 // ===========================================================================
@@ -187,87 +180,6 @@ func TestSetOverloadCooldownSettings_AcceptsBoundaries(t *testing.T) {
 // ===========================================================================
 // RateLimitService: handle529 behaviour
 // ===========================================================================
-
-func TestHandle529_EnabledFromDB_PausesAccount(t *testing.T) {
-	accountRepo := &overloadAccountRepoStub{}
-	settingRepo := newMockSettingRepo()
-	data, _ := json.Marshal(OverloadCooldownSettings{Enabled: true, CooldownMinutes: 15})
-	settingRepo.data[SettingKeyOverloadCooldownSettings] = string(data)
-
-	settingSvc := NewSettingService(settingRepo, &config.Config{})
-	svc := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
-	svc.SetSettingService(settingSvc)
-
-	account := &Account{ID: 42, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
-	before := time.Now()
-	svc.handle529(context.Background(), account)
-
-	require.Equal(t, 1, accountRepo.overloadCalls)
-	require.Equal(t, int64(42), accountRepo.lastOverloadID)
-	require.WithinDuration(t, before.Add(15*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
-}
-
-func TestHandle529_DisabledFromDB_SkipsAccount(t *testing.T) {
-	accountRepo := &overloadAccountRepoStub{}
-	settingRepo := newMockSettingRepo()
-	data, _ := json.Marshal(OverloadCooldownSettings{Enabled: false, CooldownMinutes: 15})
-	settingRepo.data[SettingKeyOverloadCooldownSettings] = string(data)
-
-	settingSvc := NewSettingService(settingRepo, &config.Config{})
-	svc := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
-	svc.SetSettingService(settingSvc)
-
-	account := &Account{ID: 42, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
-	svc.handle529(context.Background(), account)
-
-	require.Equal(t, 0, accountRepo.overloadCalls, "should NOT pause when disabled")
-}
-
-func TestHandle529_NilSettingService_FallsBackToConfig(t *testing.T) {
-	accountRepo := &overloadAccountRepoStub{}
-	cfg := &config.Config{}
-	cfg.RateLimit.OverloadCooldownMinutes = 20
-	svc := NewRateLimitService(accountRepo, nil, cfg, nil, nil)
-	// NOT calling SetSettingService — remains nil
-
-	account := &Account{ID: 77, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
-	before := time.Now()
-	svc.handle529(context.Background(), account)
-
-	require.Equal(t, 1, accountRepo.overloadCalls)
-	require.WithinDuration(t, before.Add(20*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
-}
-
-func TestHandle529_NilSettingService_ZeroConfig_DefaultsTen(t *testing.T) {
-	accountRepo := &overloadAccountRepoStub{}
-	svc := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
-
-	account := &Account{ID: 88, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
-	before := time.Now()
-	svc.handle529(context.Background(), account)
-
-	require.Equal(t, 1, accountRepo.overloadCalls)
-	require.WithinDuration(t, before.Add(10*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
-}
-
-func TestHandle529_DBReadError_FallsBackToConfig(t *testing.T) {
-	accountRepo := &overloadAccountRepoStub{}
-	errRepo := &errSettingRepo{readErr: context.DeadlineExceeded}
-	errRepo.data = make(map[string]string)
-
-	cfg := &config.Config{}
-	cfg.RateLimit.OverloadCooldownMinutes = 7
-	settingSvc := NewSettingService(errRepo, cfg)
-	svc := NewRateLimitService(accountRepo, nil, cfg, nil, nil)
-	svc.SetSettingService(settingSvc)
-
-	account := &Account{ID: 99, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
-	before := time.Now()
-	svc.handle529(context.Background(), account)
-
-	require.Equal(t, 1, accountRepo.overloadCalls)
-	require.WithinDuration(t, before.Add(7*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
-}
 
 // ===========================================================================
 // Model: defaults & JSON round-trip

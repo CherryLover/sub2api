@@ -82,7 +82,7 @@ func TestListErrorLogsReadsRequestBodyBytes(t *testing.T) {
 			503, 429, "model_rate_limited", "rate limited upstream",
 		)
 
-	mock.ExpectQuery(`(?s)SELECT\s+e\.id,.*e\.request_body_bytes,\s+\(e\.routing_diagnosis - 'group_accounts'\)::text,\s+COALESCE\(e\.status_code, 0\),\s+e\.upstream_status_code,\s+COALESCE\(e\.error_reason, ''\),\s+COALESCE\(e\.upstream_error_message, ''\)\s+FROM ops_error_logs e.*LIMIT \$1 OFFSET \$2`).
+	mock.ExpectQuery(`(?s)SELECT\s+e\.id,.*e\.request_body_bytes,\s+\(CASE.*'upstream_headers'.*ELSE e\.routing_diagnosis - 'group_accounts'\s+END\)::text,\s+COALESCE\(e\.status_code, 0\),\s+e\.upstream_status_code,\s+COALESCE\(e\.error_reason, ''\),\s+COALESCE\(e\.upstream_error_message, ''\)\s+FROM ops_error_logs e.*LIMIT \$1 OFFSET \$2`).
 		WithArgs(20, 0).
 		WillReturnRows(rows)
 

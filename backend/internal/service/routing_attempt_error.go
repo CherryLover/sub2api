@@ -27,14 +27,44 @@ const RoutingAttemptMessageMaxLen = 512
 
 // RoutingAttemptFailure describes why an upstream attempt failed.
 type RoutingAttemptFailure struct {
-	StatusCode    int // 0 = no upstream response
-	Kind          string
-	Message       string
-	CooldownUntil *time.Time
+	StatusCode        int // 0 = no upstream response
+	Kind              string
+	Message           string
+	CooldownUntil     *time.Time
+	RetryAfterSeconds *int
+	RetryAfterSource  string
+	Headers           map[string]string // already redacted (CaptureUpstreamHeaders)
 }
 
-// FailAttempt closes the current attempt as failed, keeping the error kind
-// and the (truncated) upstream message on the recorded attempt.
+// routingCooldownNote is the model cooldown the rate limiter wrote while an
+// attempt was in flight; FailAttempt folds it into that attempt.
+type routingCooldownNote struct {
+	accountID int64
+	cooldown  ModelCooldown
+}
+
+// Model returns the request model the trace was started with ("" for nil).
+func (t *RoutingTrace) Model() string {
+	if t == nil {
+		return ""
+	}
+	return t.meta.Model
+}
+
+// NoteModelCooldown records the (account, model) cooldown written for the
+// in-flight attempt. A later note for the same attempt replaces the earlier one.
+func (t *RoutingTrace) NoteModelCooldown(accountID int64, cooldown ModelCooldown) {
+	if t == nil || accountID <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.cooldownNote = &routingCooldownNote{accountID: accountID, cooldown: cooldown}
+	t.mu.Unlock()
+}
+
+// FailAttempt closes the current attempt as failed, keeping the error kind,
+// the (truncated) upstream message, the parsed upstream wait, the captured
+// headers and the model cooldown written for it on the recorded attempt.
 func (t *RoutingTrace) FailAttempt(f RoutingAttemptFailure) {
 	if t == nil {
 		return
@@ -44,10 +74,47 @@ func (t *RoutingTrace) FailAttempt(f RoutingAttemptFailure) {
 	if !t.inFlight {
 		return
 	}
+	accountID := t.inFlightAccount
+	note := t.cooldownNote
+	t.cooldownNote = nil
+	if note != nil && note.accountID == accountID {
+		until := note.cooldown.Until
+		f.CooldownUntil = &until
+		f.RetryAfterSeconds = note.cooldown.RetryAfterSeconds
+		f.RetryAfterSource = note.cooldown.RetryAfterSource
+	}
 	t.endAttemptLocked(f.StatusCode, true, f.CooldownUntil)
 	last := &t.attempts[len(t.attempts)-1]
 	last.ErrorKind = f.Kind
 	last.UpstreamMessage = truncateRoutingText(f.Message, RoutingAttemptMessageMaxLen)
+	last.RetryAfterSeconds = f.RetryAfterSeconds
+	last.RetryAfterSource = f.RetryAfterSource
+	last.CooldownUntil = f.CooldownUntil
+	last.UpstreamHeaders = f.Headers
+	if note != nil && note.accountID == accountID {
+		last.CooldownModel = note.cooldown.Scope
+	}
+}
+
+// LastAttemptRetryAfterSeconds returns the parsed upstream wait of the most
+// recent failed attempt (ops_error_logs.retry_after_seconds), nil when none.
+func (t *RoutingTrace) LastAttemptRetryAfterSeconds() *int {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.attempts) - 1; i >= 0; i-- {
+		if t.attempts[i].Next == "" {
+			continue
+		}
+		if v := t.attempts[i].RetryAfterSeconds; v != nil {
+			out := *v
+			return &out
+		}
+		return nil
+	}
+	return nil
 }
 
 // RoutingAttemptErrorKind classifies a failed attempt from the upstream

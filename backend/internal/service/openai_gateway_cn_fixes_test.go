@@ -299,42 +299,39 @@ func TestHandle403_CNProviderConcurrencyLimitUsesSecondsFallbackCooldown(t *test
 	shouldDisable := service.HandleUpstreamError(
 		context.Background(), account, http.StatusForbidden, http.Header{},
 		[]byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`),
+		"kimi-k2",
 	)
 
-	require.True(t, shouldDisable, "the request must still fail over to another account")
+	// 并发上限是节流：只冷却 (账号, 模型)，账号不停调；请求仍按 403 的 failover 语义换号。
+	require.False(t, shouldDisable)
 	require.Equal(t, 0, repo.setErrorCalls)
 	require.Zero(t, repo.tempCalls)
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.WithinDuration(t, time.Now().Add(5*time.Second), repo.lastResetAt, time.Second)
 	require.Equal(t, []int64{openAI403DisableThreshold}, counter.counts, "transient concurrency 403 must bypass the permanent-error counter")
-	require.Len(t, blocker.accounts, 1)
-	require.Equal(t, "429_fallback", blocker.reasons[0])
-	require.True(t, blocker.until[0].After(time.Now()))
+	require.Empty(t, blocker.accounts, "no account-wide runtime block")
+	require.True(t, account.isModelRateLimitedWithContext(context.Background(), "kimi-k2"))
 }
 
-func TestHandle403_KimiConcurrencyLimitRepositoryFailureKeepsRuntimeBlock(t *testing.T) {
+func TestHandle403_KimiConcurrencyLimitRepositoryFailureKeepsModelCooldownInMemory(t *testing.T) {
 	repo := &kimiConcurrencyRateLimitRepo{rateLimitErr: errors.New("repository unavailable")}
 	counter := &openAI403CounterCacheStub{counts: []int64{openAI403DisableThreshold}}
-	blocker := &runtimeBlockRecorder{}
 	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
 	service.SetOpenAI403CounterCache(counter)
-	service.SetAccountRuntimeBlocker(blocker)
 	account := &Account{ID: 406, Platform: PlatformKimi, Type: AccountTypeAPIKey}
 
 	shouldDisable := service.HandleUpstreamError(
 		context.Background(), account, http.StatusForbidden, http.Header{},
 		[]byte(`{"error":{"message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}`),
+		"kimi-k2",
 	)
 
-	require.True(t, shouldDisable, "the current request must fail over even when persistence fails")
+	require.False(t, shouldDisable)
 	require.Zero(t, repo.tempCalls)
 	require.Equal(t, 1, repo.rateLimitedCalls, "seconds-based cooldown must be attempted")
 	require.Equal(t, 0, repo.setErrorCalls, "persistence failure must not fall back to permanent account error")
 	require.Equal(t, []int64{openAI403DisableThreshold}, counter.counts, "persistence failure must not enter the permanent-error counter path")
-	require.Len(t, blocker.accounts, 1, "the in-memory runtime block must survive repository failure")
-	require.Same(t, account, blocker.accounts[0])
-	require.Equal(t, "429_fallback", blocker.reasons[0])
-	require.True(t, blocker.until[0].After(time.Now()))
+	require.True(t, account.isModelRateLimitedWithContext(context.Background(), "kimi-k2"), "the in-memory model cooldown must survive repository failure")
 }
 
 func TestHandle403_CNProviderNearMatchRetainsNormalPermanentErrorPolicy(t *testing.T) {

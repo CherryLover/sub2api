@@ -19,7 +19,7 @@ type openAIWSIngressCapacityShedRepo struct {
 
 func (r *openAIWSIngressCapacityShedRepo) SetError(context.Context, int64, string) error { return nil }
 
-func (r *openAIWSIngressCapacityShedRepo) SetRateLimited(context.Context, int64, time.Time) error {
+func (r *openAIWSIngressCapacityShedRepo) SetModelRateLimit(context.Context, int64, string, time.Time, ...string) error {
 	return nil
 }
 

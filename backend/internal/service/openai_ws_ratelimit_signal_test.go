@@ -34,7 +34,7 @@ type openAICodexExtraListRepo struct {
 	rateLimitCh chan time.Time
 }
 
-func (r *openAIWSRateLimitSignalRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+func (r *openAIWSRateLimitSignalRepo) SetModelRateLimit(_ context.Context, _ int64, _ string, resetAt time.Time, _ ...string) error {
 	r.rateLimitCalls = append(r.rateLimitCalls, resetAt)
 	return nil
 }
@@ -48,7 +48,7 @@ func (r *openAIWSRateLimitSignalRepo) UpdateExtra(_ context.Context, _ int64, up
 	return nil
 }
 
-func (r *openAICodexSnapshotAsyncRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+func (r *openAICodexSnapshotAsyncRepo) SetModelRateLimit(_ context.Context, _ int64, _ string, resetAt time.Time, _ ...string) error {
 	if r.rateLimitCh != nil {
 		r.rateLimitCh <- resetAt
 	}
@@ -66,7 +66,7 @@ func (r *openAICodexSnapshotAsyncRepo) UpdateExtra(_ context.Context, _ int64, u
 	return nil
 }
 
-func (r *openAICodexExtraListRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+func (r *openAICodexExtraListRepo) SetModelRateLimit(_ context.Context, _ int64, _ string, resetAt time.Time, _ ...string) error {
 	if r.rateLimitCh != nil {
 		r.rateLimitCh <- resetAt
 	}

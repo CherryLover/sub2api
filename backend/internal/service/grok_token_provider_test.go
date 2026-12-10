@@ -299,8 +299,6 @@ func TestGrokTokenProviderManualTestBypassesSchedulingGate(t *testing.T) {
 	}{
 		{name: "not schedulable", mutate: func(account *Account) { account.Schedulable = false }},
 		{name: "temporarily unschedulable", mutate: func(account *Account) { account.TempUnschedulableUntil = &future }},
-		{name: "rate limited", mutate: func(account *Account) { account.RateLimitResetAt = &future }},
-		{name: "overloaded", mutate: func(account *Account) { account.OverloadUntil = &future }},
 		{name: "disabled by error", mutate: func(account *Account) { account.Status = StatusError }},
 	}
 
@@ -440,8 +438,6 @@ func TestGrokTokenProviderRejectsIneligibleSelectedAccountBeforeWarmCache(t *tes
 		{name: "disabled", mutate: func(account *Account) { account.Status = StatusDisabled }},
 		{name: "not schedulable", mutate: func(account *Account) { account.Schedulable = false }},
 		{name: "temporarily unschedulable", mutate: func(account *Account) { account.TempUnschedulableUntil = &future }},
-		{name: "rate limited", mutate: func(account *Account) { account.RateLimitResetAt = &future }},
-		{name: "overloaded", mutate: func(account *Account) { account.OverloadUntil = &future }},
 	}
 
 	for index, tt := range tests {

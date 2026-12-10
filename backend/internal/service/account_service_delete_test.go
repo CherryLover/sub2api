@@ -163,16 +163,8 @@ func (s *accountRepoStub) ListModelAvailabilityCandidates(ctx context.Context, g
 	panic("unexpected ListModelAvailabilityCandidates call")
 }
 
-func (s *accountRepoStub) SetRateLimited(ctx context.Context, id int64, resetAt time.Time) error {
-	panic("unexpected SetRateLimited call")
-}
-
 func (s *accountRepoStub) SetModelRateLimit(ctx context.Context, id int64, scope string, resetAt time.Time, reason ...string) error {
 	panic("unexpected SetModelRateLimit call")
-}
-
-func (s *accountRepoStub) SetOverloaded(ctx context.Context, id int64, until time.Time) error {
-	panic("unexpected SetOverloaded call")
 }
 
 func (s *accountRepoStub) SetTempUnschedulable(ctx context.Context, id int64, until time.Time, reason string) error {

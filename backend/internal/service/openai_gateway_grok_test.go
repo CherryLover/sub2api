@@ -1786,7 +1786,7 @@ func TestForwardGrokMedia429ReconcilesRateLimitBeforeCustomErrorBypass(t *testin
 	require.NotContains(t, recorder.Body.String(), "do not expose")
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.Zero(t, repo.tempUnschedCalls)
-	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account), "429 只冷却 (账号, 模型)")
 }
 
 func TestGrokMedia429FailoverPreservesRetryAfter(t *testing.T) {
@@ -2398,10 +2398,10 @@ func TestAccountTestServiceGrokOAuthPaymentRequiredTemporarilyUnschedulesAccount
 	err := svc.testGrokAccountConnection(c, account, "grok", "", AccountTestModeDefault, AccountTestOptions{})
 
 	require.Error(t, err)
-	require.Zero(t, repo.tempUnschedCalls)
-	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.Equal(t, account.ID, repo.lastRateLimitedID)
-	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, time.Second)
+	// 消费上限是账号额度状态：整号临时停调到账期结束，不写模型冷却。
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.Zero(t, repo.rateLimitedCalls)
+	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastTempUnschedUntil, time.Second)
 	require.Contains(t, recorder.Body.String(), `"type":"error"`)
 	require.Contains(t, recorder.Body.String(), "Grok Responses API returned 402")
 }
@@ -2460,63 +2460,6 @@ func TestForwardAsChatCompletionsForGrokStreamingUsesRawXAIChatCompletions(t *te
 	require.Equal(t, 1, result.Usage.CacheReadInputTokens)
 	require.Contains(t, recorder.Body.String(), "data: [DONE]")
 	require.NotNil(t, repo.updates[53][grokQuotaSnapshotExtraKey])
-}
-
-func TestForwardGrokResponsesNonStreamingUsesCacheIdentityAndCachedUsage(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	body := []byte(`{"model":"grok","input":"hi","stream":false,"tools":[{"type":"namespace","name":"client_tools"}],"tool_choice":{"type":"namespace","name":"client_tools"}}`)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("api_key", &APIKey{ID: 5202})
-
-	account := healthyGrokOAuthGatewayTestAccount(56, "access-token")
-	observedResetAt := time.Now().Add(-time.Second).UTC().Truncate(time.Second)
-	observedLimitedAt := observedResetAt.Add(-grokRateLimitRepeatCooldown)
-	account.RateLimitedAt = &observedLimitedAt
-	account.RateLimitResetAt = &observedResetAt
-	repo := &grokQuotaAccountRepo{
-		mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
-			accountsByID: map[int64]*Account{56: account},
-		},
-		recoveryClearResult: true,
-	}
-	upstream := &httpUpstreamRecorder{resp: &http.Response{
-		StatusCode: http.StatusOK,
-		Header: http.Header{
-			"Content-Type":   []string{"application/json"},
-			"Xai-Request-Id": []string{"xai-non-stream-req"},
-		},
-		Body: io.NopCloser(strings.NewReader(`{"id":"resp_grok_non_stream","object":"response","model":"grok-4.3","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9,"input_tokens_details":{"cached_tokens":4}}}`)),
-	}}
-	svc := &OpenAIGatewayService{
-		httpUpstream:      upstream,
-		grokTokenProvider: NewGrokTokenProvider(repo, nil),
-		accountRepo:       repo,
-	}
-
-	result, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", false, time.Now())
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.False(t, result.Stream)
-	require.Equal(t, "resp_grok_non_stream", result.ResponseID)
-	require.Equal(t, 7, result.Usage.InputTokens)
-	require.Equal(t, 2, result.Usage.OutputTokens)
-	require.Equal(t, 4, result.Usage.CacheReadInputTokens)
-	require.Equal(t, "grok-4.6", gjson.GetBytes(upstream.lastBody, "model").String())
-	identity := gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String()
-	require.NotEmpty(t, identity)
-	require.Equal(t, identity, upstream.lastReq.Header.Get(grokConversationIDHeader))
-	// The sanitizer drops this unsupported client tool, but its explicit intent
-	// must still prevent native cache-routing tools from being injected.
-	require.False(t, gjson.GetBytes(upstream.lastBody, "tools").Exists())
-	require.False(t, gjson.GetBytes(upstream.lastBody, "tool_choice").Exists())
-	require.Equal(t, "resp_grok_non_stream", gjson.Get(recorder.Body.String(), "id").String())
-	require.Equal(t, 1, repo.recoveryClearCalls)
-	require.Equal(t, observedLimitedAt, repo.recoveryObservedAt)
-	require.Equal(t, observedResetAt, repo.recoveryObservedReset)
 }
 
 func TestForwardGrokResponsesFailoverKeepsCacheIdentityAcrossAccounts(t *testing.T) {
@@ -2879,9 +2822,9 @@ func TestHandleGrokAccountUpstreamErrorSpendingLimitUsesRecoverableProbeCool(t *
 
 	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusForbidden, nil, body)
 
-	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, 2*time.Second)
-	require.Zero(t, repo.tempUnschedCalls)
+	require.Zero(t, repo.rateLimitedCalls)
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastTempUnschedUntil, 2*time.Second)
 }
 
 func TestHandleGrokAccountUpstreamErrorTempUnschedulesNonRateLimitStates(t *testing.T) {
@@ -2953,10 +2896,10 @@ func TestHandleGrokAccountUpstreamErrorSpendingLimit403RateLimits(t *testing.T) 
 	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusForbidden, nil, body)
 
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
-	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.Equal(t, account.ID, repo.lastRateLimitedID)
-	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, 2*time.Second)
-	require.Zero(t, repo.tempUnschedCalls)
+	require.Zero(t, repo.rateLimitedCalls)
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.Equal(t, account.ID, repo.lastTempUnschedID)
+	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastTempUnschedUntil, 2*time.Second)
 	require.True(t, isGrokSpendingLimitError(body))
 }
 
@@ -3003,9 +2946,10 @@ func TestHandleGrokAccountUpstreamError429SetsRateLimitedFromRetryAfter(t *testi
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	before := time.Now()
 
-	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{"Retry-After": []string{"45"}}, nil)
+	svc.handleGrokAccountUpstreamError(grokModelTestCtx(), account, http.StatusTooManyRequests, http.Header{"Retry-After": []string{"45"}}, nil)
 
-	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	// 限流只冷却 (账号, 模型)，不再整号运行时停调。
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.Equal(t, account.ID, repo.lastRateLimitedID)
 	require.WithinDuration(t, before.Add(45*time.Second), repo.lastRateLimitResetAt, time.Second)
@@ -3072,7 +3016,7 @@ func TestHandleGrokAccountUpstreamError429UsesLatestExhaustedWindowReset(t *test
 	repo := &grokQuotaAccountRepo{}
 	svc := &OpenAIGatewayService{accountRepo: repo}
 
-	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil)
+	svc.handleGrokAccountUpstreamError(grokModelTestCtx(), account, http.StatusTooManyRequests, headers, nil)
 
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.WithinDuration(t, tokenReset, repo.lastRateLimitResetAt, time.Second)
@@ -3085,107 +3029,11 @@ func TestHandleGrokAccountUpstreamError429UsesFallbackReset(t *testing.T) {
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	before := time.Now()
 
-	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, nil, nil)
+	svc.handleGrokAccountUpstreamError(grokModelTestCtx(), account, http.StatusTooManyRequests, nil, nil)
 
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.WithinDuration(t, before.Add(grokRateLimitFallbackCooldown), repo.lastRateLimitResetAt, time.Second)
 	require.Zero(t, repo.tempUnschedCalls)
-}
-
-func TestGrokRateLimitResetAtForAccountEscalatesRepeated429s(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	retryAfter := 45
-	snapshot := &xai.QuotaSnapshot{
-		StatusCode:        http.StatusTooManyRequests,
-		RetryAfterSeconds: &retryAfter,
-		UpdatedAt:         now.Format(time.RFC3339),
-	}
-	tests := []struct {
-		name             string
-		previousCooldown time.Duration
-		wantCooldown     time.Duration
-	}{
-		{name: "repeat after short boundary", previousCooldown: 45 * time.Second, wantCooldown: grokRateLimitRepeatCooldown},
-		{name: "sustained repeat", previousCooldown: grokRateLimitRepeatCooldown, wantCooldown: grokRateLimitSustainedCooldown},
-		{name: "capped repeat", previousCooldown: grokRateLimitSustainedCooldown, wantCooldown: grokRateLimitMaxAdaptiveCooldown},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			previousReset := now.Add(-time.Second)
-			previousLimited := previousReset.Add(-tt.previousCooldown)
-			account := &Account{
-				ID:               630,
-				Platform:         PlatformGrok,
-				Type:             AccountTypeOAuth,
-				RateLimitedAt:    &previousLimited,
-				RateLimitResetAt: &previousReset,
-			}
-
-			resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now)
-
-			require.True(t, limited)
-			require.WithinDuration(t, now.Add(tt.wantCooldown), resetAt, time.Second)
-		})
-	}
-}
-
-func TestGrokRateLimitResetAtForAccountPreservesAuthoritativeAndQuietRecovery(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	retryAfter := 45
-	previousReset := now.Add(-grokRateLimitBackoffQuietPeriod - time.Second)
-	previousLimited := previousReset.Add(-grokRateLimitSustainedCooldown)
-	account := &Account{
-		ID:               631,
-		Platform:         PlatformGrok,
-		Type:             AccountTypeOAuth,
-		RateLimitedAt:    &previousLimited,
-		RateLimitResetAt: &previousReset,
-	}
-	snapshot := &xai.QuotaSnapshot{
-		StatusCode:        http.StatusTooManyRequests,
-		RetryAfterSeconds: &retryAfter,
-		UpdatedAt:         now.Format(time.RFC3339),
-	}
-
-	resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now)
-	require.True(t, limited)
-	require.WithinDuration(t, now.Add(45*time.Second), resetAt, time.Second)
-
-	authoritativeReset := now.Add(2 * time.Hour)
-	remaining := int64(0)
-	snapshot.Requests = &xai.QuotaWindow{Remaining: &remaining, ResetUnix: grokInt64PtrForTest(authoritativeReset.Unix())}
-	recentReset := now.Add(-time.Second)
-	recentLimited := recentReset.Add(-grokRateLimitSustainedCooldown)
-	account.RateLimitResetAt = &recentReset
-	account.RateLimitedAt = &recentLimited
-
-	resetAt, limited = grokRateLimitResetAtForAccount(account, snapshot, now)
-	require.True(t, limited)
-	require.WithinDuration(t, authoritativeReset, resetAt, time.Second)
-}
-
-func TestGrokRateLimitResetAtForAccountLeavesAPIKey429PolicyUnchanged(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	retryAfter := 45
-	previousReset := now.Add(-time.Second)
-	previousLimited := previousReset.Add(-grokRateLimitSustainedCooldown)
-	account := &Account{
-		ID:               632,
-		Platform:         PlatformGrok,
-		Type:             AccountTypeAPIKey,
-		RateLimitedAt:    &previousLimited,
-		RateLimitResetAt: &previousReset,
-	}
-	snapshot := &xai.QuotaSnapshot{
-		StatusCode:        http.StatusTooManyRequests,
-		RetryAfterSeconds: &retryAfter,
-		UpdatedAt:         now.Format(time.RFC3339),
-	}
-
-	resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now)
-	require.True(t, limited)
-	require.WithinDuration(t, now.Add(45*time.Second), resetAt, time.Second)
 }
 
 func TestGrokRateLimitResetAtUsesFutureWindowAfterRetryAfterExpires(t *testing.T) {
@@ -3222,16 +3070,14 @@ func TestHandleGrokAccountUpstreamError429DoesNotShortenExistingPause(t *testing
 	repo := &grokQuotaAccountRepo{}
 	svc := &OpenAIGatewayService{accountRepo: repo}
 
-	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{"Retry-After": []string{"45"}}, nil)
+	svc.handleGrokAccountUpstreamError(grokModelTestCtx(), account, http.StatusTooManyRequests, http.Header{"Retry-After": []string{"45"}}, nil)
 
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.WithinDuration(t, time.Now().Add(45*time.Second), repo.lastRateLimitResetAt, time.Second)
 	require.Zero(t, repo.tempUnschedCalls)
-	value, ok := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
-	require.True(t, ok)
-	runtimeUntil, ok := value.(time.Time)
-	require.True(t, ok)
-	require.WithinDuration(t, existingUntil, runtimeUntil, time.Second)
+	_, ok := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
+	require.False(t, ok, "429 must not install an account-wide runtime block")
+	require.Equal(t, existingUntil, *account.TempUnschedulableUntil, "existing account pause is untouched")
 }
 
 func TestUpdateGrokUsageSnapshotExhaustedSuccessBypassesThrottleAndSetsRateLimited(t *testing.T) {
@@ -3244,7 +3090,7 @@ func TestUpdateGrokUsageSnapshotExhaustedSuccessBypassesThrottleAndSetsRateLimit
 	now := time.Now()
 
 	// Consume the normal snapshot write allowance first.
-	svc.updateGrokUsageSnapshot(context.Background(), account, &xai.QuotaSnapshot{
+	svc.updateGrokUsageSnapshot(grokModelTestCtx(), account, &xai.QuotaSnapshot{
 		StatusCode: http.StatusOK,
 		Requests: &xai.QuotaWindow{
 			Limit:     grokInt64PtrForTest(10),
@@ -3253,7 +3099,7 @@ func TestUpdateGrokUsageSnapshotExhaustedSuccessBypassesThrottleAndSetsRateLimit
 		UpdatedAt: now.UTC().Format(time.RFC3339),
 	})
 	resetAt := now.Add(30 * time.Minute).Truncate(time.Second)
-	svc.updateGrokUsageSnapshot(context.Background(), account, &xai.QuotaSnapshot{
+	svc.updateGrokUsageSnapshot(grokModelTestCtx(), account, &xai.QuotaSnapshot{
 		StatusCode: http.StatusOK,
 		Requests: &xai.QuotaWindow{
 			Limit:     grokInt64PtrForTest(10),
@@ -3268,7 +3114,8 @@ func TestUpdateGrokUsageSnapshotExhaustedSuccessBypassesThrottleAndSetsRateLimit
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.Equal(t, account.ID, repo.lastRateLimitedID)
 	require.WithinDuration(t, resetAt, repo.lastRateLimitResetAt, time.Second)
-	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	// 限流只冷却 (账号, 模型)，不再整号运行时停调。
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
 func TestUpdateGrokUsageSnapshotAvailableSuccessDoesNotSetRateLimited(t *testing.T) {
@@ -3289,79 +3136,13 @@ func TestUpdateGrokUsageSnapshotAvailableSuccessDoesNotSetRateLimited(t *testing
 	require.Zero(t, repo.rateLimitedCalls)
 }
 
-func TestUpdateGrokUsageFromResponseHeaderlessSuccessClearsObservedCooldown(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	limitedAt := now.Add(-grokRateLimitRepeatCooldown)
-	observedResetAt := now.Add(-time.Second)
-	account := &Account{
-		ID:               660,
-		Platform:         PlatformGrok,
-		Type:             AccountTypeOAuth,
-		RateLimitedAt:    &limitedAt,
-		RateLimitResetAt: &observedResetAt,
-	}
-	repo := &grokQuotaAccountRepo{recoveryClearResult: true}
-	svc := &OpenAIGatewayService{
-		accountRepo:           repo,
-		codexSnapshotThrottle: newAccountWriteThrottle(time.Hour),
-	}
-
-	svc.updateGrokUsageFromResponse(context.Background(), account, nil, http.StatusOK)
-
-	require.Zero(t, repo.updateCalls, "headerless success must not overwrite an informative quota snapshot")
-	require.Equal(t, 1, repo.recoveryClearCalls)
-	require.Equal(t, limitedAt, repo.recoveryObservedAt)
-	require.Equal(t, observedResetAt, repo.recoveryObservedReset)
-	require.Same(t, &observedResetAt, account.RateLimitResetAt, "shared account snapshots must not be mutated in place")
-}
-
-func TestUpdateGrokUsageFromResponseRecoveryRespectsCancellationAndAPIKeyBoundary(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	observedResetAt := now.Add(-time.Second)
-	observedLimitedAt := observedResetAt.Add(-grokRateLimitRepeatCooldown)
-
-	t.Run("parent cancellation does not mutate account state", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		account := &Account{
-			ID:               661,
-			Platform:         PlatformGrok,
-			Type:             AccountTypeOAuth,
-			RateLimitedAt:    &observedLimitedAt,
-			RateLimitResetAt: &observedResetAt,
-		}
-		repo := &grokQuotaAccountRepo{recoveryClearResult: true}
-		svc := &OpenAIGatewayService{accountRepo: repo}
-
-		svc.updateGrokUsageFromResponse(ctx, account, nil, http.StatusOK)
-
-		require.Zero(t, repo.recoveryClearCalls)
-	})
-
-	t.Run("API key success does not alter OAuth cooldown state", func(t *testing.T) {
-		account := &Account{
-			ID:               662,
-			Platform:         PlatformGrok,
-			Type:             AccountTypeAPIKey,
-			RateLimitedAt:    &observedLimitedAt,
-			RateLimitResetAt: &observedResetAt,
-		}
-		repo := &grokQuotaAccountRepo{recoveryClearResult: true}
-		svc := &OpenAIGatewayService{accountRepo: repo}
-
-		svc.updateGrokUsageFromResponse(context.Background(), account, nil, http.StatusOK)
-
-		require.Zero(t, repo.recoveryClearCalls)
-	})
-}
-
 func TestUpdateGrokUsageSnapshotExhaustedSuccessWithoutResetUsesFallback(t *testing.T) {
 	repo := &grokQuotaAccountRepo{}
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	account := &Account{ID: 67, Platform: PlatformGrok, Type: AccountTypeOAuth}
 	before := time.Now()
 
-	svc.updateGrokUsageSnapshot(context.Background(), account, &xai.QuotaSnapshot{
+	svc.updateGrokUsageSnapshot(grokModelTestCtx(), account, &xai.QuotaSnapshot{
 		StatusCode: http.StatusOK,
 		Tokens: &xai.QuotaWindow{
 			Limit:     grokInt64PtrForTest(2_000_000),
@@ -3404,7 +3185,8 @@ func TestOpenAIWSHTTPBridgeGrok429PersistsRateLimit(t *testing.T) {
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.WithinDuration(t, before.Add(45*time.Second), repo.lastRateLimitResetAt, time.Second)
 	require.Zero(t, repo.tempUnschedCalls)
-	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	// 限流只冷却 (账号, 模型)，不再整号运行时停调。
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
 func TestOpenAIWSHTTPBridgeSSEErrorSideEffectsRunOncePerPlatform(t *testing.T) {
@@ -3477,7 +3259,8 @@ func TestOpenAIWSHTTPBridgeGrokExhaustedSuccessPersistsRateLimit(t *testing.T) {
 	require.NotNil(t, result)
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.WithinDuration(t, resetAt, repo.lastRateLimitResetAt, time.Second)
-	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	// 限流只冷却 (账号, 模型)，不再整号运行时停调。
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
 func TestFailoverOpenAIUpstreamHTTPErrorUsesOnlyGrokRateLimitPolicy(t *testing.T) {
@@ -3653,4 +3436,58 @@ func TestBuildGrokSchedulerExtraUpdates_FeedsThresholdEvaluator(t *testing.T) {
 func TestBuildGrokSchedulerExtraUpdates_NilWhenNoQuotaWindows(t *testing.T) {
 	require.Nil(t, buildGrokSchedulerExtraUpdates(&xai.QuotaSnapshot{}))
 	require.Nil(t, buildGrokSchedulerExtraUpdates(nil))
+}
+
+func TestForwardGrokResponsesNonStreamingUsesCacheIdentityAndCachedUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	body := []byte(`{"model":"grok","input":"hi","stream":false,"tools":[{"type":"namespace","name":"client_tools"}],"tool_choice":{"type":"namespace","name":"client_tools"}}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("api_key", &APIKey{ID: 5202})
+
+	account := healthyGrokOAuthGatewayTestAccount(56, "access-token")
+	repo := &grokQuotaAccountRepo{
+		mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+			accountsByID: map[int64]*Account{56: account},
+		},
+	}
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header: http.Header{
+			"Content-Type":   []string{"application/json"},
+			"Xai-Request-Id": []string{"xai-non-stream-req"},
+		},
+		Body: io.NopCloser(strings.NewReader(`{"id":"resp_grok_non_stream","object":"response","model":"grok-4.3","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9,"input_tokens_details":{"cached_tokens":4}}}`)),
+	}}
+	svc := &OpenAIGatewayService{
+		httpUpstream:      upstream,
+		grokTokenProvider: NewGrokTokenProvider(repo, nil),
+		accountRepo:       repo,
+	}
+
+	result, err := svc.forwardGrokResponses(context.Background(), c, account, body, "grok", false, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.False(t, result.Stream)
+	require.Equal(t, "resp_grok_non_stream", result.ResponseID)
+	require.Equal(t, 7, result.Usage.InputTokens)
+	require.Equal(t, 2, result.Usage.OutputTokens)
+	require.Equal(t, 4, result.Usage.CacheReadInputTokens)
+	require.Equal(t, "grok-4.6", gjson.GetBytes(upstream.lastBody, "model").String())
+	identity := gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String()
+	require.NotEmpty(t, identity)
+	require.Equal(t, identity, upstream.lastReq.Header.Get(grokConversationIDHeader))
+	// The sanitizer drops this unsupported client tool, but its explicit intent
+	// must still prevent native cache-routing tools from being injected.
+	require.False(t, gjson.GetBytes(upstream.lastBody, "tools").Exists())
+	require.False(t, gjson.GetBytes(upstream.lastBody, "tool_choice").Exists())
+	require.Equal(t, "resp_grok_non_stream", gjson.Get(recorder.Body.String(), "id").String())
+}
+
+// grokModelTestCtx 携带请求模型：Grok 的限流只冷却 (账号, 模型)，没有模型就不会落冷却。
+func grokModelTestCtx() context.Context {
+	return withGrokTeamRateLimitModel(context.Background(), "grok-4.5")
 }

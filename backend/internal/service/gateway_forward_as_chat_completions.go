@@ -174,6 +174,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 				AccountName:        account.Name,
 				UpstreamStatusCode: resp.StatusCode,
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
+				Headers:            CaptureUpstreamHeaders(resp.Header),
 				Kind:               "failover",
 				Message:            upstreamMsg,
 			})

@@ -93,15 +93,15 @@ func TestOpenAIGatewayService_SelectAccountByPreviousResponseID_RateLimitedMiss(
 	groupID := int64(23)
 	rateLimitedUntil := time.Now().Add(30 * time.Minute)
 	account := Account{
-		ID:               12,
-		Platform:         PlatformOpenAI,
-		Type:             AccountTypeAPIKey,
-		Status:           StatusActive,
-		Schedulable:      true,
-		Concurrency:      1,
-		RateLimitResetAt: &rateLimitedUntil,
+		ID:          12,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
 		Extra: map[string]any{
 			"openai_apikey_responses_websockets_v2_enabled": true,
+			modelRateLimitsKey: modelCooldownExtraForTest("gpt-5.1", rateLimitedUntil)[modelRateLimitsKey],
 		},
 	}
 	cache := &stubGatewayCache{}
@@ -141,15 +141,15 @@ func TestOpenAIGatewayService_SelectAccountByPreviousResponseID_DBRuntimeRecheck
 		},
 	}
 	dbAccount := Account{
-		ID:               13,
-		Platform:         PlatformOpenAI,
-		Type:             AccountTypeAPIKey,
-		Status:           StatusActive,
-		Schedulable:      true,
-		Concurrency:      1,
-		RateLimitResetAt: &rateLimitedUntil,
+		ID:          13,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
 		Extra: map[string]any{
 			"openai_apikey_responses_websockets_v2_enabled": true,
+			modelRateLimitsKey: modelCooldownExtraForTest("gpt-5.1", rateLimitedUntil)[modelRateLimitsKey],
 		},
 	}
 	cache := &stubGatewayCache{}

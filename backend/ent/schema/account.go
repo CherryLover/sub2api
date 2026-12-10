@@ -148,8 +148,10 @@ func (Account) Fields() []ent.Field {
 		field.Bool("schedulable").
 			Default(true),
 
+		// DEPRECATED（rate_limited_at / rate_limit_reset_at / overload_until）：
+		// 账号级限流 / 过载已废弃，限流一律写 extra.model_rate_limits（模型级冷却）。
+		// 三列不再写入、不再参与调度，迁移 251 已置 NULL；待重新生成 ent 代码时删除。
 		// rate_limited_at: 触发速率限制的时间
-		// 当收到 429 错误时记录
 		field.Time("rate_limited_at").
 			Optional().
 			Nillable().

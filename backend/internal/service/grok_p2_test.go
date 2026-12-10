@@ -95,8 +95,9 @@ func TestApplyGrokUpstreamFailure_SpendingLimitRemainsRecoverable(t *testing.T) 
 
 	svc.handleGrokAccountUpstreamError(context.Background(), account, 403, nil, body)
 
-	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.Zero(t, repo.tempUnschedCalls)
+	// 消费上限是账号额度状态（非限流）：整号临时停调，不写模型冷却。
+	require.Zero(t, repo.rateLimitedCalls)
+	require.Equal(t, 1, repo.tempUnschedCalls)
 	// Without a billing-period snapshot, use a short recoverable probe cooldown.
-	require.WithinDuration(t, time.Now().Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, 2*time.Second)
+	require.WithinDuration(t, time.Now().Add(grokSpendingLimitProbeCooldown), repo.lastTempUnschedUntil, 2*time.Second)
 }

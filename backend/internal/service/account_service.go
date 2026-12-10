@@ -99,9 +99,9 @@ type AccountRepository interface {
 	// matching accounts or only accounts without a group binding.
 	ListModelAvailabilityCandidates(ctx context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]Account, error)
 
-	SetRateLimited(ctx context.Context, id int64, resetAt time.Time) error
+	// 账号级限流（SetRateLimited / SetOverloaded）已废弃：限流 / 过载一律写模型级冷却，
+	// 见 model_cooldown.go。
 	SetModelRateLimit(ctx context.Context, id int64, scope string, resetAt time.Time, reason ...string) error
-	SetOverloaded(ctx context.Context, id int64, until time.Time) error
 	SetTempUnschedulable(ctx context.Context, id int64, until time.Time, reason string) error
 	ClearTempUnschedulable(ctx context.Context, id int64) error
 	ClearRateLimit(ctx context.Context, id int64) error

@@ -578,9 +578,9 @@ func (s *OpenAIGatewayService) applyGrokUpstreamFailureDecision(
 	case GrokFailureBilling:
 		low := strings.ToLower(decision.Reason)
 		if strings.Contains(low, "spending") || strings.Contains(low, "credits") {
-			// Spending-limit/credit exhaustion is a billing-window condition. Keep
-			// the account recoverable and let the normal rate-limit recovery clear it.
-			s.rateLimitGrok(ctx, account, grokSpendingLimitResetAt(account, time.Now()))
+			// Spending-limit/credit exhaustion is a billing-window (account quota)
+			// condition, not rate limiting: park the account until the period ends.
+			s.pauseGrokSpendingLimit(ctx, account)
 			return true
 		}
 		// Keep the historical 402/payment reason for ops UI + regression tests.

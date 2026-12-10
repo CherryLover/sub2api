@@ -182,12 +182,10 @@ func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats
 				AND schedulable = true
 				AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until <= $3)
 				AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at > $3)
-				AND (overload_until IS NULL OR overload_until <= $3)
-				AND (rate_limit_reset_at IS NULL OR rate_limit_reset_at <= $3)
 				THEN 1 END) as normal_accounts,
 			COUNT(CASE WHEN status = $2 THEN 1 END) as error_accounts,
-			COUNT(CASE WHEN rate_limited_at IS NOT NULL AND rate_limit_reset_at > $3 THEN 1 END) as ratelimit_accounts,
-			COUNT(CASE WHEN overload_until IS NOT NULL AND overload_until > $4 THEN 1 END) as overload_accounts
+			COUNT(CASE WHEN status = $1 AND ` + activeModelCooldownSQLPredicate + ` THEN 1 END) as ratelimit_accounts,
+			0 as overload_accounts
 		FROM accounts
 		WHERE deleted_at IS NULL
 	`
@@ -195,7 +193,7 @@ func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats
 		ctx,
 		r.sql,
 		accountStatsQuery,
-		[]any{service.StatusActive, service.StatusError, now, now},
+		[]any{service.StatusActive, service.StatusError, now},
 		&stats.TotalAccounts,
 		&stats.NormalAccounts,
 		&stats.ErrorAccounts,

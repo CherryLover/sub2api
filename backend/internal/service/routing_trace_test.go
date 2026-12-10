@@ -24,12 +24,12 @@ func TestRoutingTraceDiagnosisCandidatesAndChecks(t *testing.T) {
 	trace.now = func() time.Time { return now }
 
 	excluded := &Account{ID: 1, Name: "excluded", Platform: PlatformOpenAI}
-	rateLimited := &Account{ID: 2, Name: "rate-limited", Platform: PlatformOpenAI, RateLimitResetAt: &resetAt}
+	rateLimited := &Account{ID: 2, Name: "rate-limited", Platform: PlatformOpenAI, Extra: modelCooldownExtraForTest("gpt-5", resetAt)}
 	unsupported := &Account{ID: 3, Name: "unsupported", Platform: PlatformOpenAI}
 
 	trace.beginCandidates(3)
 	trace.exclude(excluded, OpsNoAccountReasonExcluded)
-	trace.exclude(rateLimited, OpsNoAccountReasonModelRateLimited)
+	trace.excludeUntil(rateLimited, OpsNoAccountReasonModelRateLimited, &resetAt)
 	trace.exclude(unsupported, OpsNoAccountReasonModelNotSupported)
 	trace.finishSelection(nil, false, errors.New("no available accounts (pool=3, filtered: model_not_supported=1 model_rate_limited=1 excluded=1)"))
 

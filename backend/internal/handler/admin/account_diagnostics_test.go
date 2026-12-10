@@ -286,7 +286,7 @@ func TestAccountBatchDiagnostics_RecentErrorsNullWhenOpsUnavailable(t *testing.T
 			repo := &diagnosticsOpsRepoStub{}
 			account := newDiagnosticsAccount(7)
 			until := time.Now().Add(time.Hour)
-			account.RateLimitResetAt = &until
+			account.TempUnschedulableUntil = &until
 			router, _ := setupAccountDiagnosticsRouter([]*service.Account{account}, nil, tc.ops(repo))
 
 			data := decodeAccountDiagnostics(t, postAccountDiagnostics(router, `{"account_ids":[7]}`))
@@ -300,7 +300,7 @@ func TestAccountBatchDiagnostics_RecentErrorsNullWhenOpsUnavailable(t *testing.T
 			require.Equal(t, false, scheduling["schedulable"])
 			blocks := diagJSONArray(t, scheduling["blocks"])
 			require.Len(t, blocks, 1)
-			require.Equal(t, "rate_limited", diagJSONObject(t, blocks[0])["source"])
+			require.Equal(t, "temp_unschedulable", diagJSONObject(t, blocks[0])["source"])
 		})
 	}
 }

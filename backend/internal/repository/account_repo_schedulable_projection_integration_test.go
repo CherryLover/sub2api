@@ -98,10 +98,11 @@ func TestListSchedulableAccountLoadsMatchesListSchedulable(t *testing.T) {
 	require.Equal(t, 9, byID[positiveLoad.ID])
 	require.Equal(t, 4, byID[concurrencyFallback.ID])
 	require.Equal(t, 1, byID[zeroFallback.ID])
-	for _, included := range []*service.Account{expiredAllowed, overloadCleared, rateLimitCleared, tempCleared} {
+	// 遗留的账号级限流 / 过载列已废弃：即便有未来值也照常调度。
+	for _, included := range []*service.Account{expiredAllowed, overloadCleared, rateLimitCleared, tempCleared, overloaded, rateLimited} {
 		require.Contains(t, byID, included.ID)
 	}
-	for _, excluded := range []*service.Account{disabled, unschedulable, expired, overloaded, rateLimited, tempBlocked} {
+	for _, excluded := range []*service.Account{disabled, unschedulable, expired, tempBlocked} {
 		require.NotContains(t, byID, excluded.ID)
 	}
 }

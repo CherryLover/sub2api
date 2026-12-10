@@ -61,7 +61,7 @@ func sparkPoolLimitedAccount(id int64) Account {
 		Concurrency: 5,
 	}
 	setAccountModelRateLimitSnapshot(&account, "gpt-5.3-codex-spark",
-		time.Now().Add(4*24*time.Hour), openAIDedicatedQuotaPoolRateLimitReason, time.Now())
+		time.Now().Add(4*24*time.Hour), ModelCooldownReasonUpstream429, time.Now())
 	return account
 }
 

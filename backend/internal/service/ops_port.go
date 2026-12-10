@@ -124,6 +124,9 @@ type OpsInsertErrorLogInput struct {
 	// UpstreamErrorsJSON is the sanitized JSON string stored into ops_error_logs.upstream_errors.
 	// It is set by OpsService.RecordError before persisting.
 	UpstreamErrorsJSON *string
+	// RetryAfterSeconds is the upstream wait parsed from the final failed
+	// attempt (ops_error_logs.retry_after_seconds); nil when none was given.
+	RetryAfterSeconds *int
 
 	AuthLatencyMs      *int64
 	RoutingLatencyMs   *int64

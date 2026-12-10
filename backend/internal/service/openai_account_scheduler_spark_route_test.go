@@ -134,17 +134,17 @@ func TestParentHealthSchedulerIntegration(t *testing.T) {
 	})
 
 	t.Run("global_rate_limited_parent_does_not_reject_shadow", func(t *testing.T) {
-		// F1 核心修复:母账号 global 429(RateLimitResetAt)不连坐 spark 影子。
+		// F1 核心修复:母账号 global 模型 429(模型级冷却)不连坐 spark 影子。
 		resetAt := time.Now().Add(1 * time.Hour)
 		rateLimitedParent := &Account{
-			ID:               78100,
-			Platform:         PlatformOpenAI,
-			Type:             AccountTypeOAuth,
-			Status:           StatusActive,
-			Schedulable:      true,
-			RateLimitResetAt: &resetAt,
+			ID:          78100,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Extra:       modelCooldownExtraForTest("gpt-5.5", resetAt),
 		}
-		require.False(t, rateLimitedParent.IsSchedulable(), "前提：global 限流母账号自身不可调度")
+		require.True(t, rateLimitedParent.isModelRateLimitedWithContext(ctx, "gpt-5.5"), "前提：母账号 global 模型正在冷却")
 		scheduler := makeScheduler(rateLimitedParent)
 		require.True(t, scheduler.isAccountRequestCompatible(ctx, shadow, req),
 			"母账号 global 限流不应连坐 spark 影子")

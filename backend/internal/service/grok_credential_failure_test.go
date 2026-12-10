@@ -1468,8 +1468,6 @@ func TestCredentialFailureConditionalMutationLosesToConcurrentUnschedulableState
 	}{
 		{name: "admin schedulable false", mutate: func(account *Account) { account.Schedulable = false }},
 		{name: "temporary cooldown", mutate: func(account *Account) { account.TempUnschedulableUntil = &future }},
-		{name: "rate limit cooldown", mutate: func(account *Account) { account.RateLimitResetAt = &future }},
-		{name: "overload cooldown", mutate: func(account *Account) { account.OverloadUntil = &future }},
 	}
 	classes := []struct {
 		name  string
@@ -1510,8 +1508,6 @@ func TestCredentialFailureCASMissDoesNotRecoverIneligibleLatestCredential(t *tes
 		{name: "disabled", mutate: func(_ *OpenAIGatewayService, account *Account) { account.Status = StatusDisabled }},
 		{name: "not schedulable", mutate: func(_ *OpenAIGatewayService, account *Account) { account.Schedulable = false }},
 		{name: "temporarily unschedulable", mutate: func(_ *OpenAIGatewayService, account *Account) { account.TempUnschedulableUntil = &future }},
-		{name: "rate limited", mutate: func(_ *OpenAIGatewayService, account *Account) { account.RateLimitResetAt = &future }},
-		{name: "overloaded", mutate: func(_ *OpenAIGatewayService, account *Account) { account.OverloadUntil = &future }},
 		{
 			name: "independently runtime blocked",
 			mutate: func(svc *OpenAIGatewayService, account *Account) {

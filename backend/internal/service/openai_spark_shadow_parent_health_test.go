@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -110,18 +111,18 @@ func TestParentHealthyForShadow(t *testing.T) {
 	})
 
 	t.Run("global_rate_limited_parent_does_not_block_shadow", func(t *testing.T) {
-		// F1 核心修复:母账号 global 429(RateLimitResetAt 未来)是 global 维度限流,
+		// F1 核心修复:母账号 global 模型 429(模型级冷却)是 global 维度限流,
 		// spark 有独立窗口 → 不得连坐影子,否则违背「global 枯竭后 spark 仍独立」目标。
 		resetAt := time.Now().Add(1 * time.Hour)
 		rateLimitedParent := &Account{
-			ID:               100,
-			Platform:         PlatformOpenAI,
-			Type:             AccountTypeOAuth,
-			Status:           StatusActive,
-			Schedulable:      true,
-			RateLimitResetAt: &resetAt,
+			ID:          100,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Extra:       modelCooldownExtraForTest("gpt-5.5", resetAt),
 		}
-		require.False(t, rateLimitedParent.IsSchedulable(), "precondition: global 限流母账号自身不可调度")
+		require.True(t, rateLimitedParent.isModelRateLimitedWithContext(context.Background(), "gpt-5.5"), "precondition: 母账号 global 模型正在冷却")
 		lookup := func(id int64) *Account {
 			if id == rateLimitedParent.ID {
 				return rateLimitedParent
@@ -133,17 +134,17 @@ func TestParentHealthyForShadow(t *testing.T) {
 	})
 
 	t.Run("overloaded_parent_does_not_block_shadow", func(t *testing.T) {
-		// 过载退避(OverloadUntil)同属 global 维度运行态,不连坐影子。
+		// 过载冷却(模型级)同属 global 维度运行态,不连坐影子。
 		until := time.Now().Add(30 * time.Minute)
 		overloadedParent := &Account{
-			ID:            100,
-			Platform:      PlatformOpenAI,
-			Type:          AccountTypeOAuth,
-			Status:        StatusActive,
-			Schedulable:   true,
-			OverloadUntil: &until,
+			ID:          100,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Extra:       modelCooldownExtraForTest("gpt-5.5", until),
 		}
-		require.False(t, overloadedParent.IsSchedulable(), "precondition: 过载母账号自身不可调度")
+		require.True(t, overloadedParent.isModelRateLimitedWithContext(context.Background(), "gpt-5.5"), "precondition: 母账号 global 模型过载冷却中")
 		lookup := func(id int64) *Account {
 			if id == overloadedParent.ID {
 				return overloadedParent
