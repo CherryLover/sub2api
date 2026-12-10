@@ -148,11 +148,15 @@ func TestOpenAIResponses_Overload502RetriesSameAccountThenSwitchesAndCoolsOnce(t
 
 	before := time.Now()
 	h.Responses(c)
+	elapsed := time.Since(before)
 
 	// 首次 + 3 次同账号重试都落在 9930；预算用尽才切到 9931（计一次切换）。
 	require.Equal(t, []int64{9930, 9930, 9930, 9930, 9931}, upstream.calls())
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "resp_healthy", gjson.GetBytes(rec.Body.Bytes(), "id").String())
+	// 重试间隔是指数退避 0.5+1+2s，而不是上游 305s（或封顶 8s）——过载的等待只记录不采用。
+	require.GreaterOrEqual(t, elapsed, 3*time.Second)
+	require.Less(t, elapsed, 6*time.Second, "overload retries must not wait for the upstream retry-after")
 
 	// 冷却只在换号时写一次：默认 5s，上游 305 只记录不采用。
 	cooldowns := accountRepo.recorded()

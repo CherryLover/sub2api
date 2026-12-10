@@ -187,19 +187,6 @@ func isOpenAIRequestScopedCapacityShed(upstreamMsg string, upstreamBody []byte) 
 		isOpenAICapacityShedMessage(string(upstreamBody))
 }
 
-// openAIRequestScopedRetryDelay 是过载（请求级降载）同账号重试的间隔（#86 之前的行为）：
-// 取上游等待（封顶 8s）——过载的上游等待只用来定重试间隔，不用作冷却时长。
-// 经 ParseUpstreamRetryAfter 解析，JSON 体与 SSE `event: error / data:` 帧都能读到。
-const openAIRequestScopedRetryMaxDelay = 8 * time.Second
-
-func openAIRequestScopedRetryDelay(statusCode int, responseHeaders http.Header, responseBody []byte) time.Duration {
-	wait, _, ok := ParseUpstreamRetryAfter(statusCode, responseHeaders, responseBody, time.Now())
-	if !ok || wait <= 0 {
-		return 0
-	}
-	return min(wait, openAIRequestScopedRetryMaxDelay)
-}
-
 func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
 	match := func(text string) bool {
 		lower := strings.ToLower(strings.TrimSpace(text))
@@ -326,11 +313,10 @@ func newOpenAIUpstreamFailoverError(
 		RequestScopedTransient: requestScopedCapacity,
 		Overloaded:             requestScopedCapacity,
 	}
-	// 过载（请求级降载）：同账号有界重试，间隔取上游 retry-after（封顶 8s）——与 #86 之前一致。
+	// 过载（请求级降载）：同账号有界重试，间隔走 handler 的指数退避（0.5/1/2s）——上游
+	// retry-after 只记录不采用（#86 之前线上 SSE 体解析不到它，实际生效的也正是退避）。
 	// 429 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，也不当作请求级瞬时故障。
-	if requestScopedCapacity {
-		failoverErr.SameAccountRetryDelay = openAIRequestScopedRetryDelay(statusCode, responseHeaders, responseBody)
-	} else if UpstreamRequiresAccountSwitch(statusCode, responseHeaders, responseBody) {
+	if !requestScopedCapacity && UpstreamRequiresAccountSwitch(statusCode, responseHeaders, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
 	}

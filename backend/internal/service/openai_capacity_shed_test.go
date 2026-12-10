@@ -119,18 +119,18 @@ func TestOpenAIHTTPCapacityShedIsRequestScopedForOAuthAccounts(t *testing.T) {
 	require.Equal(t, []string{"gpt-5"}, repo.modelCooldowns)
 }
 
-func TestOpenAICapacityShedHonorsRetryAfter(t *testing.T) {
+// 过载的上游 retry-after 只记录不采用：同账号重试间隔不取它（SameAccountRetryDelay=0），
+// 由 handler 的指数退避（0.5/1/2s）决定。
+func TestOpenAICapacityShedIgnoresRetryAfterForSameAccountDelay(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		headers http.Header
 		body    string
-		want    time.Duration
 	}{
-		{name: "http seconds", headers: http.Header{"Retry-After": []string{"6"}}, want: 6 * time.Second},
-		{name: "http milliseconds", headers: http.Header{"Retry-After-Ms": []string{"6000"}}, want: 6 * time.Second},
-		{name: "body seconds", body: `{"error":{"headers":{"retry-after":"7"},"message":"Our servers are currently overloaded. Please try again later."}}`, want: 7 * time.Second},
-		{name: "body milliseconds", body: `{"response":{"error":{"headers":{"retry-after-ms":"7000"},"message":"Our servers are currently overloaded. Please try again later."}}}`, want: 7 * time.Second},
-		{name: "bounded", headers: http.Header{"Retry-After": []string{"60"}}, want: openAIRequestScopedRetryMaxDelay},
+		{name: "http seconds", headers: http.Header{"Retry-After": []string{"6"}}},
+		{name: "http milliseconds", headers: http.Header{"Retry-After-Ms": []string{"6000"}}},
+		{name: "body seconds", body: `{"error":{"headers":{"retry-after":"7"},"message":"Our servers are currently overloaded. Please try again later."}}`},
+		{name: "sse body", body: "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after\":\"305\"}}}\n\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			failoverErr := newOpenAIUpstreamFailoverError(
@@ -141,8 +141,8 @@ func TestOpenAICapacityShedHonorsRetryAfter(t *testing.T) {
 				false,
 			)
 			require.True(t, failoverErr.RequestScopedTransient)
-			require.True(t, failoverErr.AllowsSameAccountRetry(), "overloaded: retry-after only paces the same-account retry")
-			require.Equal(t, test.want, failoverErr.SameAccountRetryDelay)
+			require.True(t, failoverErr.AllowsSameAccountRetry(), "overloaded: retry-after is recorded, not applied")
+			require.Zero(t, failoverErr.SameAccountRetryDelay)
 		})
 	}
 }
