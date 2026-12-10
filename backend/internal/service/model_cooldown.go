@@ -137,37 +137,26 @@ func (s *RateLimitService) ApplyModelCooldown(ctx context.Context, account *Acco
 
 // writeAccountModelCooldown 落库 + 更新账号对象快照 + 记到本请求的路由轨迹。
 // 并发请求可能先写了一条更长的冷却（例如带 7d 窗口的 429），后到的短冷却不得把它缩短：
-// 先看本地快照，再由仓储在 SQL 里做同样的单调判定（快照可能陈旧、可能多实例）。
-// 被保留时，返回值与路由轨迹记录的都是那条已存在的冷却（截止时间 + 来源），而不是本次解析结果。
+// 完整仓储在 SQL 里做单调判定（快照可能陈旧、可能多实例），以库的结果为准；
+// 只实现了旧接口的仓储退回本地快照判定。
+// 被保留时，返回值与路由轨迹记录的都是那条已存在的冷却（截止时间），而不是本次解析结果。
+// 请求装了延迟箱（同账号重试中）且不是 429 时，只存进箱子，换号 / 放弃时才落库。
 func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, account *Account, cooldown ModelCooldown, now time.Time) ModelCooldown {
-	if existing := account.modelRateLimitResetAt(cooldown.Scope); existing != nil && !existing.Before(cooldown.Until) {
-		kept := keptModelCooldown(account, cooldown, *existing, now)
-		// 冷却不变，但节流事件照记：完整仓储的同一条 SQL 在守卫拒绝时仍写 model_throttle_last。
-		if full, ok := repo.(ModelCooldownRepository); ok {
-			if _, err := full.SetModelCooldown(ctx, account.ID, cooldown); err != nil {
-				slog.Warn("model_throttle_last_set_failed", "account_id", account.ID, "model", cooldown.Scope, "error", err)
-			}
+	if deferModelCooldown(ctx, repo, account, cooldown, now) {
+		recordRoutingModelCooldown(ctx, account, cooldown)
+		return cooldown
+	}
+	keptUntil := persistAccountModelCooldown(ctx, repo, account, cooldown)
+	if keptUntil != nil {
+		kept := keptModelCooldown(account, cooldown, *keptUntil, now)
+		// 快照陈旧（另一实例写的更长冷却）：把库里保留的那条同步回快照，
+		// 否则随后推给调度缓存的仍是旧状态。
+		if cur := account.modelRateLimitResetAt(cooldown.Scope); cur == nil || cur.Before(kept.Until) {
+			setAccountModelCooldownSnapshot(account, kept, now)
 		}
 		recordAccountModelThrottleSnapshot(account, cooldown, now)
 		recordRoutingModelCooldown(ctx, account, kept)
 		return kept
-	}
-	if repo != nil {
-		keptUntil, err := persistModelCooldown(ctx, repo, account.ID, cooldown)
-		if err != nil {
-			slog.Warn("model_cooldown_set_failed", "account_id", account.ID, "model", cooldown.Scope, "error", err)
-		}
-		if keptUntil != nil {
-			kept := keptModelCooldown(account, cooldown, *keptUntil, now)
-			// 快照陈旧（另一实例写的更长冷却）：把库里保留的那条同步回快照，
-			// 否则随后推给调度缓存的仍是旧状态。
-			if cur := account.modelRateLimitResetAt(cooldown.Scope); cur == nil || cur.Before(kept.Until) {
-				setAccountModelCooldownSnapshot(account, kept, now)
-			}
-			recordAccountModelThrottleSnapshot(account, cooldown, now)
-			recordRoutingModelCooldown(ctx, account, kept)
-			return kept
-		}
 	}
 	setAccountModelCooldownSnapshot(account, cooldown, now)
 	recordRoutingModelCooldown(ctx, account, cooldown)
@@ -182,6 +171,33 @@ func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, acco
 		"retry_after_applied", cooldown.RetryAfterApplied,
 		"until", cooldown.Until)
 	return cooldown
+}
+
+// persistAccountModelCooldown 落库并返回"被保留的更长冷却"（nil = 本次生效）。
+//
+//	完整仓储        以 SQL 单调守卫为准（同一条 SQL 无论如何都记 model_throttle_last）；
+//	                写库失败时退回本地快照判定
+//	旧接口仓储      本地快照已有更长冷却时不写，否则走 SetModelRateLimit（同样单调）
+func persistAccountModelCooldown(ctx context.Context, repo AccountRepository, account *Account, cooldown ModelCooldown) *time.Time {
+	snapshotKept := account.modelRateLimitResetAt(cooldown.Scope)
+	if snapshotKept != nil && snapshotKept.Before(cooldown.Until) {
+		snapshotKept = nil
+	}
+	if full, ok := repo.(ModelCooldownRepository); ok {
+		kept, err := full.SetModelCooldown(ctx, account.ID, cooldown)
+		if err == nil {
+			return kept
+		}
+		slog.Warn("model_cooldown_set_failed", "account_id", account.ID, "model", cooldown.Scope, "error", err)
+		return snapshotKept
+	}
+	if snapshotKept != nil || repo == nil {
+		return snapshotKept
+	}
+	if err := repo.SetModelRateLimit(ctx, account.ID, cooldown.Scope, cooldown.Until, cooldown.Reason); err != nil {
+		slog.Warn("model_cooldown_set_failed", "account_id", account.ID, "model", cooldown.Scope, "error", err)
+	}
+	return nil
 }
 
 // keptModelCooldown 描述"已存在且更晚、因此被保留"的那条冷却：截止时间取自它，
@@ -222,13 +238,6 @@ func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Acco
 		}
 	}
 	return cooldown.withTiming(now, wait, source, parsed, apply, fallback), true
-}
-
-func persistModelCooldown(ctx context.Context, repo AccountRepository, accountID int64, cooldown ModelCooldown) (*time.Time, error) {
-	if full, ok := repo.(ModelCooldownRepository); ok {
-		return full.SetModelCooldown(ctx, accountID, cooldown)
-	}
-	return nil, repo.SetModelRateLimit(ctx, accountID, cooldown.Scope, cooldown.Until, cooldown.Reason)
 }
 
 func modelCooldownReason(t UpstreamThrottle) string {

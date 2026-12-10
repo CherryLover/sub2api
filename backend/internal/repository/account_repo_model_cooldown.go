@@ -40,12 +40,18 @@ const activeModelCooldownSQLPredicate = `EXISTS (
 // setModelCooldownSQL 参数：$1 scope、$2 entry、$3 event、$4 id、$5 until（UTC RFC3339）、
 // $6 model_throttle_last 剪枝下限（UTC RFC3339）。rate_limit_reset_at / rate_limited_at
 // 统一以 UTC RFC3339（...Z）落库，文本比较即时间比较。
+// extra 可能是 SQL NULL 或 JSON null / 非对象：统一当作 {} 处理，避免 jsonb_set 报错。
 const setModelCooldownSQL = `UPDATE accounts SET
 	extra = CASE
 		WHEN COALESCE(extra #>> ARRAY['model_rate_limits', $1::text, 'rate_limit_reset_at'], '') <= $5::text THEN
 			jsonb_set(
 				jsonb_set(
-					jsonb_set(COALESCE(extra, '{}'::jsonb), '{model_rate_limits}'::text[], COALESCE(extra->'model_rate_limits', '{}'::jsonb), true),
+					jsonb_set(
+						CASE WHEN jsonb_typeof(extra) = 'object' THEN extra ELSE '{}'::jsonb END,
+						'{model_rate_limits}'::text[],
+						CASE WHEN jsonb_typeof(extra->'model_rate_limits') = 'object' THEN extra->'model_rate_limits' ELSE '{}'::jsonb END,
+						true
+					),
 					ARRAY['model_rate_limits', $1::text],
 					$2::jsonb,
 					true
@@ -54,7 +60,7 @@ const setModelCooldownSQL = `UPDATE accounts SET
 				$3::jsonb,
 				true
 			)
-		ELSE COALESCE(extra, '{}'::jsonb)
+		ELSE CASE WHEN jsonb_typeof(extra) = 'object' THEN extra ELSE '{}'::jsonb END
 	END || jsonb_build_object('model_throttle_last',
 		COALESCE((
 			SELECT jsonb_object_agg(mtl.scope, mtl.entry)
@@ -95,18 +101,17 @@ func (r *accountRepository) SetModelCooldown(ctx context.Context, id int64, cool
 		}
 		return nil, err
 	}
+	if effective != until {
+		// 守卫保留了更长的旧冷却：只多记了 model_throttle_last，调度状态没变，不推调度。
+		if kept, err := time.Parse(time.RFC3339, strings.TrimSpace(effective)); err == nil {
+			return &kept, nil
+		}
+	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue model cooldown failed: account=%d err=%v", id, err)
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
-	if effective == until {
-		return nil, nil
-	}
-	kept, err := time.Parse(time.RFC3339, strings.TrimSpace(effective))
-	if err != nil {
-		return nil, nil
-	}
-	return &kept, nil
+	return nil, nil
 }
 
 // readModelCooldownResetSQL 在 SetModelRateLimit 的单调守卫拒绝写入时读出被保留的那条截止时间。

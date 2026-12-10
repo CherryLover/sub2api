@@ -164,6 +164,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	// 调度轨迹：记录候选账号、每次上游尝试，并推送实时路由事件。
 	routingTrace := startRoutingTrace(c, apiKey, reqModel)
 	defer finishRoutingTrace(c, routingTrace)
+	finishCooldownDeferral := beginModelCooldownDeferral(c)
+	defer finishCooldownDeferral()
 
 	for {
 		if failoverClientGone(c) {
@@ -365,6 +367,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
+					flushModelCooldownDeferral(c) // 换号：落下延迟的非 429 冷却
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {

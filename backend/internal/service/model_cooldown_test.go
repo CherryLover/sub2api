@@ -15,12 +15,14 @@ import (
 // modelCooldownRecorderRepo 记录完整冷却记录（走 ModelCooldownRepository 分支）。
 type modelCooldownRecorderRepo struct {
 	mockAccountRepoForGemini
-	cooldowns []ModelCooldown
-	keptUntil *time.Time // 非 nil 时模拟 SQL 单调守卫拒绝写入
+	cooldowns []ModelCooldown // 守卫放行、真正写入的冷却
+	events    []ModelCooldown // 每一次调用（被守卫保留时 SQL 只记 model_throttle_last）
+	keptUntil *time.Time      // 非 nil 时模拟库里已有这条更晚的冷却（SQL 单调守卫）
 }
 
 func (r *modelCooldownRecorderRepo) SetModelCooldown(_ context.Context, _ int64, cooldown ModelCooldown) (*time.Time, error) {
-	if r.keptUntil != nil {
+	r.events = append(r.events, cooldown)
+	if r.keptUntil != nil && !r.keptUntil.Before(cooldown.Until) {
 		return r.keptUntil, nil
 	}
 	r.cooldowns = append(r.cooldowns, cooldown)
@@ -144,7 +146,8 @@ func TestModelCooldown_Plain5xxIsNotACooldown(t *testing.T) {
 
 func TestModelCooldown_DoesNotShortenLongerExistingCooldown(t *testing.T) {
 	svc, repo := newModelCooldownTestService()
-	longer := time.Now().Add(time.Hour)
+	longer := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	repo.keptUntil = &longer
 	account := &Account{ID: 32, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: modelCooldownExtraForTest("gpt-5.5", longer)}
 
 	cooldown, ok := svc.ApplyModelCooldown(context.Background(), account, "gpt-5.5", UpstreamThrottle{StatusCode: http.StatusTooManyRequests})
@@ -152,19 +155,34 @@ func TestModelCooldown_DoesNotShortenLongerExistingCooldown(t *testing.T) {
 	require.True(t, ok)
 	require.WithinDuration(t, longer, cooldown.Until, time.Second)
 	require.WithinDuration(t, longer, *account.modelRateLimitResetAt("gpt-5.5"), time.Second, "snapshot keeps the longer cooldown")
-	// 仓储仍被调用一次：SQL 守卫保留更长冷却，只记 model_throttle_last。
+	require.Empty(t, repo.cooldowns, "a shorter default must not overwrite a longer cooldown")
+	require.Len(t, repo.events, 1, "the throttle event is still recorded (model_throttle_last)")
+}
+
+// 快照陈旧：本地以为有更长冷却，库里其实没有——以库的写入结果为准，快照同步成本次冷却。
+func TestModelCooldown_StaleSnapshotFollowsRepositoryResult(t *testing.T) {
+	svc, repo := newModelCooldownTestService()
+	stale := time.Now().Add(time.Hour)
+	account := &Account{ID: 39, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: modelCooldownExtraForTest("gpt-5.5", stale)}
+
+	cooldown, ok := svc.ApplyModelCooldown(context.Background(), account, "gpt-5.5", UpstreamThrottle{StatusCode: http.StatusTooManyRequests})
+
+	require.True(t, ok)
 	require.Len(t, repo.cooldowns, 1)
+	require.True(t, cooldown.Until.Before(stale))
+	require.True(t, cooldown.Until.Equal(*account.modelRateLimitResetAt("gpt-5.5")))
 }
 
 // 429 已冷却 60s 后撞上过载：5s 默认冷却不得缩短 429 那条，但 model_throttle_last 要更新为本次过载事件。
 func TestModelCooldown_OverloadAfterActive429KeepsLongerButRecordsThrottle(t *testing.T) {
-	svc, _ := newModelCooldownTestService()
+	svc, repo := newModelCooldownTestService()
 	account := &Account{ID: 35, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 	headers := http.Header{}
 	headers.Set("Retry-After", "60")
 	first, ok := svc.ApplyModelCooldown(context.Background(), account, "gpt-5.5", UpstreamThrottle{StatusCode: http.StatusTooManyRequests, Headers: headers})
 	require.True(t, ok)
 	require.True(t, first.RetryAfterApplied)
+	repo.keptUntil = &first.Until
 	require.Equal(t, 60, first.CooldownSeconds)
 
 	body := []byte(`{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded.","headers":{"retry-after":"305"}}}`)

@@ -1840,6 +1840,24 @@ func (s *AccountRepoSuite) TestSetModelCooldownThrottleLastPrunesAndSurvivesClea
 	s.Require().Contains(last, "gpt-5.5")
 }
 
+// extra 为 JSON null 时 SetModelCooldown 照常写入（不因 jsonb_set 作用在标量上而报错）。
+func (s *AccountRepoSuite) TestSetModelCooldownHandlesJSONNullExtra() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-model-cooldown-null-extra", Schedulable: true})
+	_, err := s.repo.sql.ExecContext(s.ctx, `UPDATE accounts SET extra = 'null'::jsonb WHERE id = $1`, account.ID)
+	s.Require().NoError(err)
+	until := time.Now().Add(5 * time.Second).UTC().Truncate(time.Second).Add(time.Second)
+
+	kept, err := s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{Scope: "gpt-5.5", Until: until, Reason: "upstream_502_overloaded", StatusCode: 502, CooldownSeconds: 5})
+	s.Require().NoError(err)
+	s.Require().Nil(kept)
+
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	entry := got.Extra["model_rate_limits"].(map[string]any)["gpt-5.5"].(map[string]any)
+	s.Require().Equal(until.Format(time.RFC3339), entry["rate_limit_reset_at"])
+	s.Require().Contains(got.Extra["model_throttle_last"].(map[string]any), "gpt-5.5")
+}
+
 // SetModelRateLimit（惩罚类写入的旧入口）同样单调：不得缩短已有的更长冷却。
 func (s *AccountRepoSuite) TestSetModelRateLimitIsMonotonic() {
 	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-model-rate-limit-monotonic", Schedulable: true})

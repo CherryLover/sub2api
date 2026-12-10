@@ -782,6 +782,11 @@ func (s *GatewayService) TempUnscheduleRetryableError(ctx context.Context, accou
 	if failoverErr.RequestScopedTransient {
 		return
 	}
+	// 节流 / 过载 / 带等待时间的 5xx：只冷却 (账号, 模型)（换号时由延迟箱落下默认冷却），
+	// 绝不整号临时停调。只有真正的空响应 / 配置类错误（无节流信号）才走下面的账号级处理。
+	if failoverErr.Overloaded || IsUpstreamThrottle(failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody) {
+		return
+	}
 	// 根据状态码选择封禁策略
 	switch failoverErr.StatusCode {
 	case http.StatusBadRequest:

@@ -76,7 +76,7 @@ func TestAntigravityCooldownWriter_IsMonotonic(t *testing.T) {
 	account := newAntigravityBindingTestAccount()
 	longer := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
 	account.Extra = modelCooldownExtraForTest("claude-sonnet-4-5", longer)
-	repo := &modelCooldownRecorderRepo{}
+	repo := &modelCooldownRecorderRepo{keptUntil: &longer}
 	svc := &AntigravityGatewayService{accountRepo: repo}
 
 	require.True(t, svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{
@@ -84,8 +84,8 @@ func TestAntigravityCooldownWriter_IsMonotonic(t *testing.T) {
 		headers: http.Header{"Retry-After": {"5"}},
 	}))
 	// 仍会调用仓储：同一条 SQL 由单调守卫保留更长冷却，只记 model_throttle_last 事件。
-	require.Len(t, repo.cooldowns, 1)
-	require.False(t, repo.cooldowns[0].Until.After(longer))
+	require.Empty(t, repo.cooldowns, "更短的冷却不得写库")
+	require.Len(t, repo.events, 1)
 	_, recorded := account.Extra[modelThrottleLastKey].(map[string]any)["claude-sonnet-4-5"]
 	require.True(t, recorded, "节流事件照记")
 	reset := account.modelRateLimitResetAt("claude-sonnet-4-5")
