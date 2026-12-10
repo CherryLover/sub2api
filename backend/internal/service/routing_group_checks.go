@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -70,9 +71,12 @@ func routingModelCooldownAt(ctx context.Context, a *Account, model string, block
 	if a == nil || model == "" {
 		return nil
 	}
+	// 冷却 scope 与写入侧同源：调度模型经账号映射一次（modelCooldownScope），
+	// 存储条目与进程内模型封锁都按 scope 查，而不是按原始请求模型字面比对。
+	scopes := a.modelRateLimitKeysForRequest(ctx, model)
 	limits, _ := a.Extra[modelRateLimitsKey].(map[string]any)
 	var best *routingModelCooldown
-	for _, scope := range a.modelRateLimitKeysForRequest(ctx, model) {
+	for _, scope := range scopes {
 		entry, _ := limits[scope].(map[string]any)
 		if c := parseRoutingModelCooldown(entry, at); c != nil && (best == nil || c.until.After(best.until)) {
 			best = c
@@ -81,7 +85,17 @@ func routingModelCooldownAt(ctx context.Context, a *Account, model string, block
 	if best != nil {
 		return best
 	}
-	return routingModelBlockCooldown(blocks, model)
+	return routingModelBlockCooldown(blocks, append(slices.Clip(scopes), model))
+}
+
+// routingModelScopes is every key a model-scoped record of a may use for
+// model: the cooldown scopes (modelCooldownScope + family keys) plus the
+// model itself. 诊断侧所有模型级比对都走它，与写入/调度同源。
+func routingModelScopes(ctx context.Context, a *Account, model string) []string {
+	if a == nil || model == "" {
+		return nil
+	}
+	return append(slices.Clip(a.modelRateLimitKeysForRequest(ctx, model)), model)
 }
 
 // parseRoutingModelCooldown reads one model_rate_limits entry (old or new
@@ -115,11 +129,12 @@ func routingEntryTime(entry map[string]any, key string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// routingModelBlockCooldown maps an in-process model block for model to a
-// cooldown; DiagnoseAccountScheduling already evaluated it at the same time.
-func routingModelBlockCooldown(blocks []AccountSchedulingBlock, model string) *routingModelCooldown {
+// routingModelBlockCooldown maps an in-process model block on any of the
+// model's scopes to a cooldown; DiagnoseAccountScheduling already evaluated
+// it at the same time. 进程内封锁按映射后的模型记账，所以拿 scope 集合比对。
+func routingModelBlockCooldown(blocks []AccountSchedulingBlock, scopes []string) *routingModelCooldown {
 	for _, b := range blocks {
-		if b.Source == AccountSchedulingBlockModelRuntime && b.Model == model && b.Until != nil {
+		if b.Source == AccountSchedulingBlockModelRuntime && b.Until != nil && slices.Contains(scopes, b.Model) {
 			return &routingModelCooldown{until: *b.Until, reason: OpsNoAccountReasonModelRateLimited}
 		}
 	}

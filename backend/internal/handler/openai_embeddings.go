@@ -208,7 +208,8 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.ForwardEmbeddings(c.Request.Context(), c, account, forwardBody, "")
+			// 冷却 scope 绑定调度器本轮选号用的模型。
+			return h.gatewayService.ForwardEmbeddings(service.BindModelCooldownRequestModel(c.Request.Context(), c, forwardModel), c, account, forwardBody, "")
 		}()
 
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()

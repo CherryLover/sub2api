@@ -245,8 +245,9 @@ func (s *AntigravityGatewayService) handleAntigravityModelRateLimitBeforePolicy(
 	if rateLimitDuration <= 0 {
 		rateLimitDuration = antigravityDefaultRateLimitDuration
 	}
-	resetAt := time.Now().Add(rateLimitDuration)
-	if !s.setAntigravityModelRateLimits(p.ctx, p.accountRepo, p.account, modelName, p.prefix, statusCode, resetAt, false) {
+	if !s.writeAntigravityCooldown(p.ctx, p.accountRepo, p.account, antigravityCooldownWrite{
+		prefix: p.prefix, modelName: modelName, statusCode: statusCode, headers: headers, body: respBody, fallbackWait: rateLimitDuration,
+	}) {
 		return false
 	}
 	s.clearStickySession(p.ctx, p.groupID, p.sessionHash)

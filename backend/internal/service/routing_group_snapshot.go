@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 )
@@ -178,7 +179,7 @@ func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupInde
 		candidates:   make(map[int64]RoutingCandidate),
 		attempts:     make(map[int64][]int),
 		served:       make(map[int64]bool),
-		model:        d.Model,
+		model:        d.snapshotModel(),
 		platform:     d.snapshotPlatform(platform),
 		at:           d.snapshotTime(time.Now()),
 		poolComplete: d.poolFullyTraced(),
@@ -195,7 +196,7 @@ func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupInde
 
 func (x routingGroupIndex) describe(ctx context.Context, m routingGroupMember) RoutingGroupAccount {
 	cooldown := x.cooldownOf(ctx, m)
-	row := x.baseRow(m, cooldown)
+	row := x.baseRow(ctx, m, cooldown)
 	x.addReadings(&row, m, cooldown)
 	return row
 }
@@ -211,10 +212,10 @@ func (x routingGroupIndex) cooldownOf(ctx context.Context, m routingGroupMember)
 }
 
 // baseRow is the identity, funnel stage and verdict of a member.
-func (x routingGroupIndex) baseRow(m routingGroupMember, cooldown *routingModelCooldown) RoutingGroupAccount {
+func (x routingGroupIndex) baseRow(ctx context.Context, m routingGroupMember, cooldown *routingModelCooldown) RoutingGroupAccount {
 	a := m.account
 	stage := x.stageOf(a.ID)
-	verdict := x.verdictOf(m, stage, cooldown)
+	verdict := x.verdictOf(ctx, m, stage, cooldown)
 	return RoutingGroupAccount{
 		AccountID:    a.ID,
 		AccountName:  a.Name,
@@ -266,13 +267,13 @@ func (x routingGroupIndex) stageOf(id int64) string {
 
 // verdictOf explains a member: in-pool members reuse the scheduler gate
 // result, the rest are explained from their state at the selection time.
-func (x routingGroupIndex) verdictOf(m routingGroupMember, stage string, cooldown *routingModelCooldown) routingVerdict {
+func (x routingGroupIndex) verdictOf(ctx context.Context, m routingGroupMember, stage string, cooldown *routingModelCooldown) routingVerdict {
 	switch stage {
 	case RoutingStageRejected:
 		c := x.candidates[m.account.ID]
 		return routingVerdict{reason: routingCandidateReason(c.Reason), recoverAt: c.RecoverAt}
 	case RoutingStageNotInPool:
-		return x.notInPoolVerdict(m, cooldown)
+		return x.notInPoolVerdict(ctx, m, cooldown)
 	default:
 		return routingVerdict{}
 	}
@@ -289,7 +290,7 @@ func routingCandidateReason(reason string) string {
 // platform, scheduling blocks (in DiagnoseAccountScheduling order), model
 // support, model cooldown; a member with none of them that the fully traced
 // pool still lacks was dropped by the scheduler snapshot itself.
-func (x routingGroupIndex) notInPoolVerdict(m routingGroupMember, cooldown *routingModelCooldown) routingVerdict {
+func (x routingGroupIndex) notInPoolVerdict(ctx context.Context, m routingGroupMember, cooldown *routingModelCooldown) routingVerdict {
 	a := m.account
 	if v, ok := routingStatusVerdict(a); ok {
 		return v
@@ -297,8 +298,9 @@ func (x routingGroupIndex) notInPoolVerdict(m routingGroupMember, cooldown *rout
 	if x.platformMismatch(a) {
 		return routingVerdict{reason: RoutingReasonPlatformMismatch, detail: a.Platform}
 	}
+	scopes := routingModelScopes(ctx, a, x.model)
 	for _, b := range m.scheduling.Blocks {
-		if v, ok := x.blockVerdict(b); ok {
+		if v, ok := x.blockVerdict(b, scopes); ok {
 			return v
 		}
 	}
@@ -332,12 +334,15 @@ func routingStatusVerdict(a *Account) (routingVerdict, bool) {
 	}
 }
 
-func (x routingGroupIndex) blockVerdict(b AccountSchedulingBlock) (routingVerdict, bool) {
+// blockVerdict maps a scheduling block to a verdict. Model-scoped blocks are
+// keyed by the account-mapped model, so they match against scopes
+// (routingModelScopes), never the raw request model.
+func (x routingGroupIndex) blockVerdict(b AccountSchedulingBlock, scopes []string) (routingVerdict, bool) {
 	reason, known := routingBlockReasons[b.Source]
 	if !known {
 		return routingVerdict{}, false
 	}
-	if _, modelScoped := modelScopedSchedulingBlockSources[b.Source]; modelScoped && b.Model != x.model {
+	if _, modelScoped := modelScopedSchedulingBlockSources[b.Source]; modelScoped && !slices.Contains(scopes, b.Model) {
 		return routingVerdict{}, false
 	}
 	if b.Source == AccountSchedulingBlockQuotaAutoPause && b.Window != "" {
