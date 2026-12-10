@@ -41,6 +41,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		return nil, fmt.Errorf("parse chat completions request: %w", err)
 	}
 	originalModel := ccReq.Model
+	ctx = bindModelCooldownRequest(ctx, c, originalModel) // 冷却 scope = 调度器选号用的请求模型
 	clientStream := ccReq.Stream
 
 	// 2. Convert CC → Responses → Anthropic (chained conversion)
@@ -174,6 +175,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 				AccountName:        account.Name,
 				UpstreamStatusCode: resp.StatusCode,
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
+				Headers:            CaptureUpstreamHeaders(resp.Header),
 				Kind:               "failover",
 				Message:            upstreamMsg,
 			})

@@ -157,11 +157,9 @@ func (parameterLimitRows) Next([]driver.Value) error {
 	return io.EOF
 }
 
-// 编译期护栏：OpenAI 的 429 自愈通过类型断言取得这个可选接口，断言失败时只会打一条 Debug
-// 日志然后什么都不做。这里把"仓库必须提供该原语"变成编译错误，
-// 避免方法被改名/删除后自愈静默失效。
-var _ service.OpenAIRateLimitRecoveryRepository = (*accountRepository)(nil)
-
-// 同上，模型级限流自愈用的条件清除原语（accounts.extra.model_rate_limits[scope]）。
-// 它同样是可选接口 + 类型断言，丢了不会报错、只会让自愈静默消失。
+// 编译期护栏：模型级限流自愈用的条件清除原语（accounts.extra.model_rate_limits[scope]）
+// 是可选接口 + 类型断言，丢了不会报错、只会让自愈静默消失。
 var _ service.OpenAIModelRateLimitRecoveryRepository = (*accountRepository)(nil)
+
+// 同上：完整冷却记录（含 last_cooldown_event）的写入原语，丢了会静默降级为旧格式写入。
+var _ service.ModelCooldownRepository = (*accountRepository)(nil)

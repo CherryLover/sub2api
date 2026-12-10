@@ -335,44 +335,10 @@ type AccountUsageService struct {
 	// 调用，共用时间戳会让其中一条永远拿不到执行机会。零值可用，构造函数无需初始化。
 	openAIModelSelfHealAt sync.Map
 
-	// schedulingBlockClearer 由 wire 在 OpenAIGatewayService 构造完成后通过
-	// SetSchedulingBlockClearer 注入（同 OpsService.SetAlertRuleEvaluator 的解耦手法）：
-	// AccountUsageService 不能直接持有 *OpenAIGatewayService，否则构造期成环。
-	// 允许为 nil —— 单测和任何没接线的调用方都必须能安全跑完自愈。
-	schedulingBlockClearer AccountSchedulingBlockClearer
-
 	// quotaWindow 由 ProvideAccountQuotaWindowWorker 通过 SetQuotaWindowHistory 回填
 	// （仓储服务周期历史查询，worker 异步记录 5h/7d 水位）。构造后才写入、请求协程并发读，
 	// 故整体原子发布；未回填或字段为 nil 时功能静默关闭。
 	quotaWindow atomic.Pointer[quotaWindowDeps]
-}
-
-// AccountSchedulingBlockClearer 由 *OpenAIGatewayService 实现：拆掉某个账号的进程内运行时停调。
-//
-// 刻意只收敛到"解除"这一个方法（而不是复用 AccountRuntimeBlocker）：用量刷新这条路径永远
-// 只负责放行，没有任何理由反过来把账号停掉；把 BlockAccountScheduling 也暴露进来，
-// 等于给后来者留了一个可以在 usage 刷新里误封账号的口子。
-type AccountSchedulingBlockClearer interface {
-	ClearAccountSchedulingBlock(accountID int64)
-}
-
-// SetSchedulingBlockClearer 由 wire 注入运行时停调的解除入口（构造期循环依赖的解耦点）。
-func (s *AccountUsageService) SetSchedulingBlockClearer(clearer AccountSchedulingBlockClearer) {
-	if s == nil {
-		return
-	}
-	s.schedulingBlockClearer = clearer
-}
-
-// clearAccountSchedulingBlock 解除进程内运行时停调；未注入时静默跳过。
-//
-// 注意这里绝不能因为"拿不到网关引用"就让调用方走失败分支：库里的限流此时已经清掉了，
-// 自愈在数据层面是成功的，缺的只是内存闸门这一半。
-func (s *AccountUsageService) clearAccountSchedulingBlock(accountID int64) {
-	if s == nil || s.schedulingBlockClearer == nil || accountID <= 0 {
-		return
-	}
-	s.schedulingBlockClearer.ClearAccountSchedulingBlock(accountID)
 }
 
 // NewAccountUsageService 创建AccountUsageService实例
@@ -830,28 +796,19 @@ func (s *AccountUsageService) getOpenAIUsageInternal(ctx context.Context, accoun
 				}
 			}
 		} else {
-			// probe 最长 15s。在它飞行期间真实业务请求可能通过 handle429 写入一条正确的
-			// 长封锁，而 account 是 probe 之前加载的内存快照、返回后不会重新读库。
-			// 先把"我观测到的这一代限流"记下来，自愈只允许清除这一代（条件清除）。
-			observedLimitedAt, observedResetAt := copyTimePtr(account.RateLimitedAt), copyTimePtr(account.RateLimitResetAt)
 			if updates, err := s.probeOpenAICodexSnapshot(ctx, account); err == nil && len(updates) > 0 {
 				mergeAccountExtra(account, updates)
 				if usage.UpdatedAt == nil {
 					usage.UpdatedAt = &now
 				}
 				applyExtraToUsage(usage, account.Extra, now)
-				// 拿到新鲜快照的唯一时机：顺手做 OpenAI 的 429 自愈（见下方函数注释）。
-				// observedLimitedAt/observedResetAt 必须是 probe 发起【之前】的那一代，
-				// 见 clearOpenAIRateLimitIfCodexSnapshotHealthy 的丢失更新说明。
-				s.clearOpenAIRateLimitIfCodexSnapshotHealthy(ctx, account, usage, updates, observedLimitedAt, observedResetAt)
 			}
 		}
 	}
 
-	// 模型级限流的自愈是另一条独立的链路：上面那条自愈只看 codex 主池的 5h/7d 窗口，
-	// 对 accounts.extra.model_rate_limits 一无所知，而模型级限流在此之前**完全没有**
-	// 自愈入口（2026-09-11 spark 事故：上游 09-14 就放开了，我们锁到 09-15，中间一直
-	// 由我们自己回 503）。判定与写库都在 openai_model_usage_selfheal.go。
+	// 模型级限流的自愈（账号级限流已废弃，这是唯一的限流自愈链路）：
+	// 2026-09-11 spark 事故——上游 09-14 就放开了，我们锁到 09-15，中间一直由我们自己回 503。
+	// 判定与写库都在 openai_model_usage_selfheal.go。
 	s.refreshOpenAIModelRateLimitSelfHeal(ctx, account, now, force)
 
 	if s.usageLogRepo == nil {
@@ -866,175 +823,6 @@ func (s *AccountUsageService) getOpenAIUsageInternal(ctx context.Context, accoun
 	return usage, nil
 }
 
-// copyTimePtr 复制一份可空时间，避免自愈拿到的"观测代际"与账号内存快照共享指针。
-func copyTimePtr(t *time.Time) *time.Time {
-	if t == nil {
-		return nil
-	}
-	copied := *t
-	return &copied
-}
-
-// OpenAIRateLimitRecoveryRepository 是 OpenAI 自愈用的条件清除原语（AccountRepository 之外的
-// 可选接口，与 Grok 的 grokRateLimitRecoveryRepository 同构）。
-//
-// 导出是刻意的：自愈通过类型断言拿到它，断言失败只会打一条 Debug 就悄悄什么都不做。
-// 导出后 repository 侧可以写编译期断言（account_repo_test.go），
-// 真实仓库一旦不再满足这个接口就编译失败，而不是让 OpenAI 的 429 自愈静默消失。
-type OpenAIRateLimitRecoveryRepository interface {
-	ClearOpenAIRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error)
-}
-
-// clearOpenAIRateLimitIfCodexSnapshotHealthy 是 OpenAI 平台的 429 自愈路径。
-//
-// 背景：Anthropic 在响应头 status == "allowed" 时会 ClearRateLimit（ratelimit_service.go），
-// Grok 有 ClearRateLimitIfObserved，唯独 OpenAI 此前没有任何"成功后自愈"的入口——
-// 一旦 rate_limit_reset_at 被写错（历史上按 7d 窗口误封），账号就只能干等到那个错误的时间点，
-// 期间管理页一直显示限流中，即便账号实际完全可用。
-//
-// shouldRefreshOpenAICodexSnapshot 对 IsRateLimited() 的账号会强制刷新 codex 快照，
-// 因此这里正好是拿到"新鲜的上游窗口真值"的时刻：若两个窗口都没耗尽（<100%），
-// 说明这次限流标记与套餐额度无关（或对应窗口早已滚动），可以清掉账号级限流状态。
-//
-// 清库成功后还必须解除进程内的运行时停调（见函数尾部的 clearAccountSchedulingBlock）：
-// 429 是"库 + 内存"双写，只清库会把账号留在"后台全绿、网关永不调度"的分裂态。
-//
-// 三条必须守住的边界（每条都对应一个真实故障模式）：
-//
-//  1. 【丢失更新】只做条件清除。probe 超时 15s，而 account 是 probe 发起前加载的内存快照，
-//     返回后不会重新读库；这中间真实业务请求完全可能通过 handle429 写入一条正确的长封锁。
-//     无条件的 ClearRateLimit（裸 UPDATE ... WHERE id）会把它抹掉，账号回池反复撞 429，
-//     下次 usage 刷新再抹一次。因此改用 ClearOpenAIRateLimitIfObserved，
-//     WHERE 精确匹配 probe 发起前观测到的 (rate_limited_at, rate_limit_reset_at) 这一代；
-//     代际已变化时什么都不做。
-//
-//  2. 【不碰 overload_until】529 过载冷却由 SetOverloaded 独立写入、在 IsSchedulable() 里
-//     独立参与判定，与 codex 的 5h/7d used_percent 毫无关系。ClearRateLimit 会顺带
-//     ClearOverloadUntil()，把一个仍在过载的账号提前放回调度池；条件清除原语刻意只清
-//     rate_limited_at / rate_limit_reset_at。
-//
-//  3. 【不推翻 body 派生的额度封锁】"额度耗尽"信号可能只出现在响应体的 usage_limit_reached，
-//     而 5h/7d header 仍显示 <100%（plan 级 credit 限制、per-model 周限、上游代理改写 header、
-//     舍入到 99.9）。这类封锁在 handle429 里被打上 openai_rate_limit_source 标记，
-//     自愈必须跳过，否则"封锁→下次 usage 刷新解封→立刻再撞 429"。
-//
-// 其余防御：
-//   - 仅对 PlatformOpenAI 生效，不碰其它平台；
-//   - spark 影子（IsShadow）的配额是独立道，其限流状态只由 QueryUsage
-//     (/wham/usage codex_bengalfox) 维护，绝不能被 global codex 信号影响，直接跳过。
-//     注：getOpenAIUsage 里影子走的是另一条分支，正常到不了这里，此为纵深防御；
-//   - 本轮 probe 必须同时给出 codex_5h_used_percent 与 codex_7d_used_percent。
-//     mergeAccountExtra 是 merge 不是 replace，只回了一个窗口时另一个窗口会沿用 Extra 里的旧值；
-//     再叠加 buildCodexUsageProgressFromExtra 的"窗口已过期 ⇒ Utilization 归零"，
-//     一个陈旧且已过期的窗口会被当成"健康的 0%"，从而误清。
-func (s *AccountUsageService) clearOpenAIRateLimitIfCodexSnapshotHealthy(
-	ctx context.Context,
-	account *Account,
-	usage *UsageInfo,
-	updates map[string]any,
-	observedLimitedAt, observedResetAt *time.Time,
-) {
-	if s == nil || s.accountRepo == nil || account == nil || usage == nil {
-		return
-	}
-	if account.Platform != PlatformOpenAI {
-		return
-	}
-	// spark 影子：global codex 快照不代表其 bengalfox 道的配额，不参与自愈。
-	if account.IsShadow() {
-		return
-	}
-	// 只认 probe 发起前观测到的那一代；那时没被限流就没什么可清的。
-	if observedLimitedAt == nil || observedResetAt == nil {
-		return
-	}
-	if !account.IsRateLimited() {
-		return
-	}
-	// 本轮快照必须同时带上两个窗口，否则缺失的那个会静默沿用 Extra 旧值。
-	if _, ok := updates["codex_5h_used_percent"]; !ok {
-		return
-	}
-	if _, ok := updates["codex_7d_used_percent"]; !ok {
-		return
-	}
-	if usage.FiveHour == nil || usage.SevenDay == nil {
-		return
-	}
-	if usage.FiveHour.Utilization >= 100 || usage.SevenDay.Utilization >= 100 {
-		return
-	}
-	// body 派生的额度封锁：codex 窗口无权推翻它。
-	if isOpenAIQuotaDerivedRateLimit(account) {
-		slog.Debug("openai_rate_limit_self_heal_skipped",
-			"account_id", account.ID,
-			"reason", "quota-derived rate limit (usage_limit_reached body), codex window says nothing about it",
-			"source", openAIRateLimitSourceFor(account))
-		return
-	}
-
-	recoveryRepo, ok := s.accountRepo.(OpenAIRateLimitRecoveryRepository)
-	if !ok {
-		slog.Debug("openai_rate_limit_self_heal_unsupported",
-			"account_id", account.ID,
-			"reason", "account repository does not implement ClearOpenAIRateLimitIfObserved")
-		return
-	}
-
-	cleared, err := recoveryRepo.ClearOpenAIRateLimitIfObserved(ctx, account.ID, *observedLimitedAt, *observedResetAt)
-	if err != nil {
-		slog.Warn("openai_rate_limit_self_heal_failed", "account_id", account.ID, "error", err)
-		return
-	}
-	if !cleared {
-		// probe 飞行期间限流代际变了（真实 429 写入了新封锁，或已被别处清除/重新武装）。
-		// 保持现状，绝不能退回无条件清除。
-		slog.Info("openai_rate_limit_self_heal_generation_changed",
-			"account_id", account.ID,
-			"observed_rate_limited_at", observedLimitedAt.UTC(),
-			"observed_reset_at", observedResetAt.UTC(),
-			"reason", "rate limit generation changed while the codex probe was in flight, skipping clear")
-		return
-	}
-
-	account.RateLimitedAt = nil
-	account.RateLimitResetAt = nil
-
-	// 【P0：内存停调必须与库限流同生共死】
-	//
-	// 线上实证（2026-09-10 11:01:59，公司实例账号 5 与 6）：两个账号在库里干干净净——
-	// status=active、schedulable=true、无 rate_limited_at / overload_until / temp_unschedulable、
-	// 也没过期——管理页显示一切正常，网关却从那一刻起一个请求都不派给它们。
-	//
-	// 根因是 429 处理是"双写"：handle429 既 SetRateLimited 落库，又经 BlockAccountScheduling
-	// 在 OpenAIGatewayService 里写一条进程内的运行时停调（openaiAccountRuntimeBlockUntil）。
-	// 调度前置检查除了看库里的 IsSchedulable()，还要过 isOpenAIAccountRuntimeBlocked() 这道
-	// 内存闸门，而这道闸门的到期时间就是那个把账号误封住的 reset_at——正是本函数存在的理由
-	// （历史上按 7d 窗口误封，一封就是好几天）。
-	//
-	// 此处的自愈当时只清了库和调度快照，没碰内存闸门，于是账号进入"库里完全健康 + 内存仍按
-	// 错误 reset_at 停调"的分裂态：自愈越成功，后台看着越正常，越没人能看出来它为什么不接
-	// 请求，最后只能靠人工点「清除限流」（admin_account.go 的清除路径正是库 +
-	// ClearAccountSchedulingBlock 一起做）或者重启容器才能恢复。
-	//
-	// 所以条件清除一旦真的清掉了库里那一代限流，就必须在同一个成功分支里把内存闸门一起拆掉。
-	// 位置刻意放在 UpdateExtra 之前：来源标记清理失败只是留下陈旧元数据，不该连累账号回池。
-	s.clearAccountSchedulingBlock(account.ID)
-
-	// 标记必须随限流一起消失，否则会留下误导后续判断的陈旧值。
-	if clearUpdates := openAIRateLimitSourceClearUpdates(); len(clearUpdates) > 0 {
-		if err := s.accountRepo.UpdateExtra(ctx, account.ID, clearUpdates); err != nil {
-			slog.Warn("openai_rate_limit_source_clear_failed", "account_id", account.ID, "error", err)
-		} else {
-			mergeAccountExtra(account, clearUpdates)
-		}
-	}
-	slog.Info("openai_rate_limit_cleared_by_codex_snapshot",
-		"account_id", account.ID,
-		"used_5h_percent", usage.FiveHour.Utilization,
-		"used_7d_percent", usage.SevenDay.Utilization)
-}
-
 func shouldRefreshOpenAICodexSnapshot(account *Account, usage *UsageInfo, now time.Time) bool {
 	if account == nil {
 		return false
@@ -1043,9 +831,6 @@ func shouldRefreshOpenAICodexSnapshot(account *Account, usage *UsageInfo, now ti
 		return true
 	}
 	if usage.FiveHour == nil || usage.SevenDay == nil {
-		return true
-	}
-	if account.IsRateLimited() {
 		return true
 	}
 	return isOpenAICodexSnapshotStale(account, now)

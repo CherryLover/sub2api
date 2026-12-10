@@ -198,13 +198,13 @@ func TestHandleSmartRetry_RateLimited_DoesNotUseCredits(t *testing.T) {
 	svc := &AntigravityGatewayService{}
 	result := svc.handleSmartRetry(params, resp, respBody, "https://ag-1.test", 0, []string{"https://ag-1.test"})
 
+	// 上游给了 retryDelay：冷却该模型并换号，不在同账号原地重试，更不会注入积分重试。
 	require.NotNil(t, result)
 	require.Equal(t, smartRetryActionBreakWithResp, result.action)
-	require.NotNil(t, result.resp)
-	require.Len(t, upstream.requestBodies, 1)
-	require.NotContains(t, string(upstream.requestBodies[0]), "enabledCreditTypes")
+	require.NotNil(t, result.switchError)
+	require.Empty(t, upstream.requestBodies)
 	require.Empty(t, repo.extraUpdateCalls)
-	require.Empty(t, repo.modelRateLimitCalls)
+	require.NotEmpty(t, repo.modelRateLimitCalls)
 }
 
 func TestAntigravityRetryLoop_ModelRateLimited_InjectsCredits(t *testing.T) {

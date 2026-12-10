@@ -181,8 +181,9 @@ func TestOpenAIGatewayService_ForwardAsAnthropic_CapacityShedReturnsRequestScope
 	require.True(t, failoverErr.ShouldRetryNextAccount())
 	require.True(t, failoverErr.RetryableOnSameAccount)
 	require.True(t, failoverErr.RequestScopedTransient)
-	require.Zero(t, repo.modelRateLimitAccountID, "request-scoped capacity shedding must not change account health")
-	require.Empty(t, repo.modelRateLimitKey)
+	// 过载降载只冷却本次 (账号, 模型)：账号状态不动（无临时停调），其它模型照常可调度。
+	require.Equal(t, int64(5099), repo.modelRateLimitAccountID)
+	require.Equal(t, "gpt-5.4", repo.modelRateLimitKey)
 	require.False(t, IsResponseCommitted(c))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Empty(t, rec.Body.String())
@@ -757,14 +758,14 @@ func TestOpenAISelectAccountWithLoadAwareness_FiltersUnschedulable(t *testing.T)
 	groupID := int64(1)
 
 	rateLimited := Account{
-		ID:               1,
-		Platform:         PlatformOpenAI,
-		Type:             AccountTypeAPIKey,
-		Status:           StatusActive,
-		Schedulable:      true,
-		Concurrency:      1,
-		Priority:         0,
-		RateLimitResetAt: &resetAt,
+		ID:          1,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Priority:    0,
+		Extra:       modelCooldownExtraForTest("gpt-5.2", resetAt),
 	}
 	available := Account{
 		ID:          2,
@@ -853,14 +854,14 @@ func TestOpenAISelectAccountWithLoadAwareness_FiltersUnschedulableWhenNoConcurre
 	groupID := int64(1)
 
 	rateLimited := Account{
-		ID:               1,
-		Platform:         PlatformOpenAI,
-		Type:             AccountTypeAPIKey,
-		Status:           StatusActive,
-		Schedulable:      true,
-		Concurrency:      1,
-		Priority:         0,
-		RateLimitResetAt: &resetAt,
+		ID:          1,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Priority:    0,
+		Extra:       modelCooldownExtraForTest("gpt-5.2", resetAt),
 	}
 	available := Account{
 		ID:          2,
@@ -1352,7 +1353,7 @@ func TestOpenAISelectAccountWithLoadAwareness_NoCandidates(t *testing.T) {
 	resetAt := time.Now().Add(1 * time.Hour)
 	repo := stubOpenAIAccountRepo{
 		accounts: []Account{
-			{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 1, RateLimitResetAt: &resetAt},
+			{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 1, Extra: modelCooldownExtraForTest("gpt-4", resetAt)},
 		},
 	}
 	cache := &stubGatewayCache{}

@@ -843,6 +843,28 @@ export interface OllamaCloudUsageSettings {
   debounce_minutes: number
 }
 
+/**
+ * 模型级冷却记录：extra.model_rate_limits[<scope>]。
+ * 新字段（status_code 之后）均可选，兼容旧记录。
+ */
+export interface ModelCooldownRecord {
+  rate_limited_at?: string
+  /** 冷却截止时间 */
+  rate_limit_reset_at?: string
+  reason?: string
+  status_code?: number
+  /** 上游给出的等待秒数；走默认值时为空 */
+  retry_after_seconds?: number | null
+  /** header:retry-after | header:retry-after-ms | header:x-ratelimit-reset-* | body:* | default */
+  retry_after_source?: string
+  message?: string
+}
+
+/** extra.last_cooldown_event：最近一次冷却（过期后仍保留用于展示） */
+export interface LastCooldownEvent extends ModelCooldownRecord {
+  model?: string
+}
+
 export interface Account {
   id: number
   name: string
@@ -858,7 +880,9 @@ export interface Account {
   ollama_cloud_usage?: OllamaCloudUsageState
   // Extra fields including Codex usage, OpenAI compact capability, and model-level rate limits.
   extra?: (CodexUsageSnapshot & OpenAICompactState & {
-    model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
+    // 模型级冷却（唯一的限流粒度）：见 utils/modelCooldown.ts
+    model_rate_limits?: Record<string, ModelCooldownRecord>
+    last_cooldown_event?: LastCooldownEvent
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
@@ -896,8 +920,11 @@ export interface Account {
 
   // Rate limit & scheduling fields
   schedulable: boolean
+  /** @deprecated 账号级限流已移除，后端恒为 null；改读 extra.model_rate_limits */
   rate_limited_at: string | null
+  /** @deprecated 账号级限流已移除，后端恒为 null；改读 extra.model_rate_limits */
   rate_limit_reset_at: string | null
+  /** @deprecated 账号级过载已移除，后端恒为 null；改读 extra.model_rate_limits */
   overload_until: string | null
   temp_unschedulable_until: string | null
   temp_unschedulable_reason: string | null
@@ -1585,133 +1612,9 @@ export interface UsageLogAccountSummary {
 }
 
 // ==================== 调度可视化（选号诊断 / 选号信息） ====================
-// 字段名与后端 backend/internal/service/routing_observer.go 的 json tag 一一对应。
-
-/** 账号检查关卡名：平台 / 状态 / 额度 / 模型 / 空位 */
-export type RoutingGate = 'platform' | 'schedulable' | 'quota' | 'model' | 'capacity'
-
-/** 上游失败后接下来怎么办 */
-export type RoutingNext = 'same_account' | 'switch' | 'give_up'
-
-/** 成功请求的选号方式 */
-export type RoutingMethod = 'load_balance' | 'sticky' | 'single'
-
-/** 用量明细「选号方式」筛选值（后端 routing_method 查询参数） */
-export type RoutingMethodFilter = 'load_balance' | 'sticky' | 'switched' | 'queued'
-
-export interface RoutingCandidate {
-  account_id: number
-  account_name: string
-  platform?: string
-  /** 关卡 -> 是否通过；未检查到的关卡不出现 */
-  checks?: Partial<Record<RoutingGate, boolean>> & Record<string, boolean>
-  /** 没选它的原因代码；选中的账号为空 */
-  reason?: string
-  recover_at?: string | null
-  load_current: number
-  load_max: number
-  chosen?: boolean
-}
-
-export interface RoutingAttempt {
-  attempt: number
-  account_id: number
-  account_name: string
-  /** 0 表示网络错误 / 没有响应 */
-  status_code: number
-  duration_ms: number
-  next?: RoutingNext | string
-  /** 失败类型；旧数据为空时前端按状态码推断 */
-  error_kind?: RoutingErrorKind | string
-  /** 上游错误消息（截断 ≤512） */
-  upstream_message?: string
-}
-
-/** 上游一次尝试的失败类型 */
-export type RoutingErrorKind = 'rate_limit' | 'upstream_error' | 'network' | 'timeout'
-
-/**
- * 分组成员在本次选号里走到了哪一步：
- * not_in_pool 未进候选池 → rejected 进池被拒 → eligible 可承接未尝试 → tried 尝试失败 → chosen 最终承接
- */
-export type RoutingAccountStage = 'not_in_pool' | 'rejected' | 'eligible' | 'tried' | 'chosen'
-
-/** 分组全量账号快照中的一行（routing_diagnosis.group_accounts[]） */
-export interface RoutingGroupAccount {
-  account_id: number
-  account_name?: string
-  platform?: string
-  status?: string
-  schedulable?: boolean
-  stage: RoutingAccountStage | string
-  /** 不可承接原因码，与 candidates[].reason 共用一套 */
-  reason?: string
-  reason_detail?: string
-  recover_at?: string | null
-  load_current?: number
-  load_max?: number
-  /** 关联的 attempts[].attempt 序号 */
-  attempts?: number[] | null
-}
-
-/** 选号漏斗计数 */
-export interface RoutingDiagnosisSummary {
-  total: number
-  in_pool: number
-  eligible: number
-  tried: number
-}
-
-/** 失败请求的选号诊断（ops_error_logs.routing_diagnosis） */
-export interface RoutingDiagnosis {
-  group_id?: number
-  group_name?: string
-  model?: string
-  pool_size: number
-  candidates: RoutingCandidate[] | null
-  attempts?: RoutingAttempt[] | null
-  reason?: string
-  raw?: string
-  /** 漏斗计数；旧数据缺省时由 group_accounts / candidates 推算 */
-  summary?: RoutingDiagnosisSummary | null
-  /** 分组全量账号快照；旧数据缺省时回退到 candidates */
-  group_accounts?: RoutingGroupAccount[] | null
-  /**
-   * 仅详情接口：true = 部分快照（同一分组 30 秒内只存一份完整快照），
-   * group_accounts 只含未承接请求的账号（tried / rejected / not_in_pool），summary 仍为全量
-   */
-  group_accounts_partial?: boolean
-}
-
-/** 错误归因大类（后端纯函数计算，旧数据由前端按原字段推断） */
-export type ErrorAttributionCategory =
-  | 'upstream_rate_limit'
-  | 'upstream_error'
-  | 'gateway_no_account'
-  | 'client_error'
-  | 'internal'
-
-/** 错误请求的统一归因（ops_error_logs 列表 / 详情接口的 attribution 字段） */
-export interface ErrorAttribution {
-  category: ErrorAttributionCategory | string
-  /** 命中的规则码：upstream_429 / quota_auto_pause_5h / no_available_account … */
-  rule?: string
-  client_status?: number
-  upstream_status?: number | null
-  /** 标准化一句话摘要 */
-  summary?: string
-  /** 上游错误体或原始错误信息（截断 ≤8KB） */
-  raw_response?: string
-}
-
-/** 成功请求的选号信息（usage_logs.routing_info） */
-export interface RoutingInfo {
-  method: RoutingMethod | string
-  candidate_count: number
-  candidates?: RoutingCandidate[] | null
-  queue_wait_ms?: number
-  attempts?: RoutingAttempt[] | null
-}
+// 已拆到 ./routing.ts（本文件超长，不再在此处增长）；此处仅引入本文件自用的类型。
+import type { RoutingInfo } from './routing'
+export type * from './routing'
 
 /** 请求结构化元信息与压缩请求摘要（独立表 usage_request_metadata，近 7 天保留） */
 export interface UsageRequestMetadata {

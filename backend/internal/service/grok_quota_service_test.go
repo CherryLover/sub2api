@@ -62,22 +62,11 @@ func (r *grokQuotaAccountRepo) UpdateExtra(_ context.Context, id int64, updates 
 	return nil
 }
 
-func (r *grokQuotaAccountRepo) SetRateLimited(_ context.Context, id int64, resetAt time.Time) error {
+func (r *grokQuotaAccountRepo) SetModelRateLimit(_ context.Context, id int64, _ string, resetAt time.Time, _ ...string) error {
 	r.rateLimitedCalls++
 	r.lastRateLimitedID = id
 	r.lastRateLimitResetAt = resetAt
 	return nil
-}
-
-func (r *grokQuotaAccountRepo) SetRateLimitedIfLater(ctx context.Context, id int64, resetAt time.Time) error {
-	return r.SetRateLimited(ctx, id, resetAt)
-}
-
-func (r *grokQuotaAccountRepo) ClearRateLimitIfObserved(_ context.Context, _ int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
-	r.recoveryClearCalls++
-	r.recoveryObservedAt = observedLimitedAt
-	r.recoveryObservedReset = observedResetAt
-	return r.recoveryClearResult, nil
 }
 
 func (r *grokQuotaAccountRepo) SetTempUnschedulable(_ context.Context, id int64, until time.Time, reason string) error {
@@ -637,46 +626,6 @@ func TestGrokQuotaServiceProbeUsageLoadsProxyWhenAccountEdgeMissing(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, 1, proxyRepo.calls)
 	require.Equal(t, "http://proxy.test:3128", upstream.lastProxyURL)
-}
-
-func TestGrokQuotaServiceProbeUsageStoresNoHeadersState(t *testing.T) {
-	t.Parallel()
-
-	account := healthyGrokQuotaOAuthAccount(45)
-	observedResetAt := time.Now().Add(-time.Second).UTC().Truncate(time.Second)
-	observedLimitedAt := observedResetAt.Add(-grokRateLimitRepeatCooldown)
-	account.RateLimitedAt = &observedLimitedAt
-	account.RateLimitResetAt = &observedResetAt
-	repo := &grokQuotaAccountRepo{
-		mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
-			accountsByID: map[int64]*Account{45: account},
-		},
-		recoveryClearResult: true,
-	}
-	upstream := &httpUpstreamRecorder{resp: &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{},
-		Body:       io.NopCloser(strings.NewReader(`{"id":"resp_probe"}`)),
-	}}
-	svc := NewGrokQuotaService(repo, nil, NewGrokTokenProvider(repo, nil), upstream, nil)
-
-	result, err := svc.ProbeUsage(context.Background(), 45)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, result.StatusCode)
-	require.False(t, result.HeadersObserved)
-	require.NotNil(t, result.Snapshot)
-	require.False(t, result.Snapshot.HeadersObserved)
-	require.Equal(t, "active_probe", result.Snapshot.ObservationSource)
-	require.NotEmpty(t, result.Snapshot.LastProbeAt)
-	require.Empty(t, result.Snapshot.LastHeadersSeenAt)
-
-	stored, ok := repo.updates[45][grokQuotaSnapshotExtraKey].(*xai.QuotaSnapshot)
-	require.True(t, ok)
-	require.False(t, stored.HeadersObserved)
-	require.Equal(t, http.StatusOK, stored.StatusCode)
-	require.Equal(t, 1, repo.recoveryClearCalls)
-	require.Equal(t, observedLimitedAt, repo.recoveryObservedAt)
-	require.Equal(t, observedResetAt, repo.recoveryObservedReset)
 }
 
 func TestGrokQuotaServiceProbeUsageDoesNotOverwriteSnapshotOnUnauthorized(t *testing.T) {

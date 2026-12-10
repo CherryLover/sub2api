@@ -5,8 +5,9 @@ import type { QuotaWindowHistoryRecord, QuotaWindowHistoryResponse } from '@/typ
 
 import QuotaWindowHistoryView from '../QuotaWindowHistoryView.vue'
 
-const { getQuotaWindowHistory, listAccounts, routerPush, routerReplace, routeState } = vi.hoisted(() => ({
+const { getQuotaWindowHistory, getById, listAccounts, routerPush, routerReplace, routeState } = vi.hoisted(() => ({
   getQuotaWindowHistory: vi.fn(),
+  getById: vi.fn(),
   listAccounts: vi.fn(),
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
@@ -14,7 +15,7 @@ const { getQuotaWindowHistory, listAccounts, routerPush, routerReplace, routeSta
 }))
 
 vi.mock('@/api/admin', () => ({
-  adminAPI: { accounts: { getQuotaWindowHistory, list: listAccounts } }
+  adminAPI: { accounts: { getQuotaWindowHistory, getById, list: listAccounts } }
 }))
 
 vi.mock('vue-router', () => ({
@@ -123,7 +124,26 @@ beforeEach(() => {
   routeState.params = { id: '7' }
   routeState.query = { window: '5h' }
   listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 1000, pages: 1 })
+  getById.mockResolvedValue({ id: 7, extra: {} })
 })
+
+const FUTURE = (offsetSec: number) => new Date(Date.now() + offsetSec * 1000).toISOString()
+
+function cooldownEntries(count: number) {
+  return Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [
+      `gpt-5-${i}`,
+      {
+        rate_limited_at: FUTURE(-10),
+        rate_limit_reset_at: FUTURE(300 + i),
+        reason: 'upstream_429',
+        status_code: 429,
+        retry_after_seconds: 305,
+        retry_after_source: 'header:retry-after'
+      }
+    ])
+  )
+}
 
 describe('QuotaWindowHistoryView', () => {
   it('requests the selected window and renders live + settled periods', async () => {
@@ -245,5 +265,56 @@ describe('QuotaWindowHistoryView', () => {
       params: { id: '8' },
       query: { window: '5h' }
     })
+  })
+
+  it('lists active model cooldowns inline after the period list when ≤3', async () => {
+    getQuotaWindowHistory.mockResolvedValue(makeResponse({ items: [makeRecord()] }))
+    getById.mockResolvedValue({
+      id: 7,
+      extra: {
+        model_rate_limits: {
+          ...cooldownEntries(2),
+          'gone-model': { rate_limited_at: FUTURE(-100), rate_limit_reset_at: FUTURE(-50) },
+          'gpt-default': { rate_limited_at: FUTURE(-1), rate_limit_reset_at: FUTURE(4), reason: 'upstream_502_overloaded', retry_after_source: 'default' }
+        }
+      }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(getById).toHaveBeenCalledWith(7)
+    const html = wrapper.html()
+    expect(html.indexOf('data-test="period-list"')).toBeLessThan(html.indexOf('data-test="cooldown-panel"'))
+    expect(wrapper.find('[data-test="cooldown-toggle"]').exists()).toBe(false)
+    const rows = wrapper.findAll('[data-test="cooldown-row"]')
+    expect(rows).toHaveLength(3)
+    // 最早到期的排最前：默认冷却的 502
+    expect(rows[0].text()).toContain('gpt-default')
+    expect(rows[0].text()).toContain('upstream_502_overloaded')
+    expect(rows[0].text()).toContain('admin.accounts.modelCooldown.source.default')
+    expect(rows[1].text()).toContain('header:retry-after')
+    expect(rows[1].text()).toContain('305s')
+    expect(wrapper.text()).not.toContain('gone-model')
+  })
+
+  it('collapses more than 3 cooldown entries until clicked', async () => {
+    getQuotaWindowHistory.mockResolvedValue(makeResponse({ items: [makeRecord()] }))
+    getById.mockResolvedValue({ id: 7, extra: { model_rate_limits: cooldownEntries(5) } })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="cooldown-count"]').text()).toContain('5')
+    expect(wrapper.findAll('[data-test="cooldown-row"]')).toHaveLength(0)
+    await wrapper.find('[data-test="cooldown-toggle"]').trigger('click')
+    expect(wrapper.findAll('[data-test="cooldown-row"]')).toHaveLength(5)
+  })
+
+  it('degrades the cooldown block only when the account fetch fails', async () => {
+    getQuotaWindowHistory.mockResolvedValue(makeResponse())
+    getById.mockRejectedValue(new Error('nope'))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-test="empty-state"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="cooldown-load-failed"]').exists()).toBe(true)
   })
 })

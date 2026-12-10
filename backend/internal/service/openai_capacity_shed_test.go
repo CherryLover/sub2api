@@ -24,6 +24,12 @@ type capacityShedAccountRepoStub struct {
 	AccountRepository // 嵌入接口，未实现的方法会 panic（不应被调用）
 
 	tempUnschedCalls int
+	modelCooldowns   []string
+}
+
+func (r *capacityShedAccountRepoStub) SetModelRateLimit(_ context.Context, _ int64, scope string, _ time.Time, _ ...string) error {
+	r.modelCooldowns = append(r.modelCooldowns, scope)
+	return nil
 }
 
 func (r *capacityShedAccountRepoStub) SetTempUnschedulable(_ context.Context, _ int64, _ time.Time, _ string) error {
@@ -91,6 +97,7 @@ func TestOpenAIHTTPCapacityShedIsRequestScopedForOAuthAccounts(t *testing.T) {
 
 	require.True(t, failoverErr.RetryableOnSameAccount)
 	require.True(t, failoverErr.RequestScopedTransient)
+	require.True(t, failoverErr.AllowsSameAccountRetry(), "no upstream wait given: bounded same-account retry still applies")
 
 	repo := &capacityShedAccountRepoStub{}
 	(&GatewayService{accountRepo: repo}).TempUnscheduleRetryableError(context.Background(), 1, failoverErr)
@@ -108,33 +115,36 @@ func TestOpenAIHTTPCapacityShedIsRequestScopedForOAuthAccounts(t *testing.T) {
 		"gpt-5",
 	))
 	require.Zero(t, repo.tempUnschedCalls)
+	// 过载只冷却本次 (账号, 模型)，不动账号状态。
+	require.Equal(t, []string{"gpt-5"}, repo.modelCooldowns)
 }
 
-func TestOpenAICapacityShedHonorsRetryAfter(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		headers http.Header
-		body    string
-		want    time.Duration
-	}{
-		{name: "http seconds", headers: http.Header{"Retry-After": []string{"6"}}, want: 6 * time.Second},
-		{name: "http milliseconds", headers: http.Header{"Retry-After-Ms": []string{"6000"}}, want: 6 * time.Second},
-		{name: "body seconds", body: `{"error":{"headers":{"retry-after":"7"},"message":"Our servers are currently overloaded. Please try again later."}}`, want: 7 * time.Second},
-		{name: "body milliseconds", body: `{"response":{"error":{"headers":{"retry-after-ms":"7000"},"message":"Our servers are currently overloaded. Please try again later."}}}`, want: 7 * time.Second},
-		{name: "bounded", headers: http.Header{"Retry-After": []string{"60"}}, want: openAIRequestScopedRetryMaxDelay},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			failoverErr := newOpenAIUpstreamFailoverError(
-				http.StatusServiceUnavailable,
-				test.headers,
-				[]byte(test.body),
-				"Our servers are currently overloaded. Please try again later.",
-				false,
-			)
-			require.True(t, failoverErr.RequestScopedTransient)
-			require.Equal(t, test.want, failoverErr.SameAccountRetryDelay)
-		})
-	}
+// 2026-12 线上事故：502 携带 SSE error 事件，error.headers.retry-after=305。
+// 必须解析出 305s、只冷却该模型，并且不在同账号原地重试。
+func TestOpenAIHTTPOverloaded502WithBodyRetryAfterCoolsModelAndSwitches(t *testing.T) {
+	payload := []byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Our servers are currently overloaded.\",\"headers\":{\"retry-after\":\"305\",\"retry-after-ms\":\"305000\"}}}\n\n")
+	failoverErr := newOpenAIUpstreamFailoverError(http.StatusBadGateway, http.Header{}, payload, "overloaded", true)
+	require.False(t, failoverErr.RetryableOnSameAccount)
+	require.False(t, failoverErr.AllowsSameAccountRetry())
+
+	repo := &capacityShedAccountRepoStub{}
+	rateLimitService := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	gateway := &OpenAIGatewayService{rateLimitService: rateLimitService}
+	account := &Account{ID: 29, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	before := time.Now()
+	gateway.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusBadGateway, http.Header{}, payload, "gpt-5.5")
+
+	require.Equal(t, []string{"gpt-5.5"}, repo.modelCooldowns)
+	require.Zero(t, repo.tempUnschedCalls)
+	resetAt := account.modelRateLimitResetAt("gpt-5.5")
+	require.NotNil(t, resetAt)
+	require.WithinDuration(t, before.Add(305*time.Second), *resetAt, 2*time.Second)
+	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "gpt-6-astra"), "other models stay schedulable")
+	event, ok := account.Extra[lastCooldownEventKey].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "gpt-5.5", event["model"])
+	require.Equal(t, RetryAfterSourceBodyHeadersRetryMs, event["retry_after_source"])
+	require.Equal(t, "upstream_502_overloaded", event["reason"])
 }
 
 // 上游降载的真实序列是「event: error → event: response.failed」。error 帧不算

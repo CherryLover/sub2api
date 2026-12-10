@@ -128,6 +128,16 @@ type RoutingAttempt struct {
 	// UpstreamMessage is the upstream error text, truncated to
 	// RoutingAttemptMessageMaxLen bytes.
 	UpstreamMessage string `json:"upstream_message,omitempty"`
+	// RetryAfterSeconds / RetryAfterSource: the upstream wait parsed from the
+	// failed response (nil when upstream gave none and the default was used).
+	RetryAfterSeconds *int   `json:"retry_after_seconds,omitempty"`
+	RetryAfterSource  string `json:"retry_after_source,omitempty"`
+	// CooldownModel / CooldownUntil: the (account, model) cooldown this failure wrote.
+	CooldownModel string     `json:"cooldown_model,omitempty"`
+	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	// UpstreamHeaders is the full redacted upstream response header set
+	// (lower-cased keys, see CaptureUpstreamHeaders). Diagnosis only.
+	UpstreamHeaders map[string]string `json:"upstream_headers,omitempty"`
 }
 
 // RoutingDiagnosis explains a request that ended without a usable account
@@ -154,6 +164,9 @@ type RoutingDiagnosis struct {
 	// traced holds every candidate the trace recorded (Candidates is capped
 	// for storage); the group snapshot reads it. Never persisted.
 	traced []RoutingCandidate
+	// selection marks the last selection call (time + matched platform); the
+	// group snapshot evaluates member state as of it. Never persisted.
+	selection routingSelectionMark
 }
 
 // allCandidates returns every traced candidate; Candidates when the
@@ -177,7 +190,10 @@ func (d *RoutingDiagnosis) EstimatedBytes() int {
 		size += 192 + len(c.AccountName) + len(c.Reason)
 	}
 	for _, a := range d.Attempts {
-		size += 128 + len(a.AccountName) + len(a.UpstreamMessage)
+		size += 128 + len(a.AccountName) + len(a.UpstreamMessage) + len(a.CooldownModel)
+		for k, v := range a.UpstreamHeaders {
+			size += 8 + len(k) + len(v)
+		}
 	}
 	return size
 }

@@ -18,6 +18,10 @@ import (
 // 存储降载：同一分组 30 秒内只存一份完整 group_accounts，其余条目只留
 // summary + 没能承接的账号（见 trimRoutingGroupSnapshot），错误风暴时
 // 不再每行重复写 200 个健康账号。
+//
+// 求值时刻：账号与负载每批每组只取一次；调度封锁则按每条诊断各自的「最后
+// 一次选号时刻」求值（diagnoseAccountSchedulingAt），写入晚于选号期间到期的
+// 冷却 / 临时封锁不会被抹掉。
 // ============================================================================
 
 const (
@@ -90,18 +94,20 @@ func (s *OpsService) attachRoutingGroupSnapshots(ctx context.Context, entries []
 	}
 	ctx, cancel := context.WithTimeout(ctx, routingGroupSnapshotTimeout)
 	defer cancel()
-	members := make(map[int64][]routingGroupMember)
+	quotaCtx := s.openAIGatewayService.withOpenAIQuotaAutoPauseContext(ctx)
+	groups := make(map[int64]*routingGroupState)
 	for _, e := range entries {
 		d := routingDiagnosisNeedingSnapshot(e)
 		if d == nil {
 			continue
 		}
-		group, loaded := members[d.GroupID]
+		group, loaded := groups[d.GroupID]
 		if !loaded {
-			group = s.loadRoutingGroupMembers(ctx, d.GroupID)
-			members[d.GroupID] = group
+			group = s.loadRoutingGroupState(ctx, d.GroupID)
+			groups[d.GroupID] = group
 		}
-		attachRoutingGroupSnapshot(d, group, e.Platform)
+		members := s.routingGroupMembersAt(quotaCtx, group, d.snapshotTime(time.Now()))
+		attachRoutingGroupSnapshot(quotaCtx, d, members, e.Platform)
 		s.throttleRoutingGroupSnapshot(d, time.Now())
 	}
 }
@@ -126,9 +132,16 @@ func routingDiagnosisNeedingSnapshot(e *OpsInsertErrorLogInput) *RoutingDiagnosi
 	return d
 }
 
-// loadRoutingGroupMembers returns the group members with their scheduling
-// diagnosis and live load; nil when the group cannot be loaded.
-func (s *OpsService) loadRoutingGroupMembers(ctx context.Context, groupID int64) []routingGroupMember {
+// routingGroupState is one group's members and live load (current + waiting),
+// loaded once per batch.
+type routingGroupState struct {
+	accounts []*Account
+	loads    map[int64]*AccountLoadInfo
+}
+
+// loadRoutingGroupState returns the group members with their live load; nil
+// when the group cannot be loaded.
+func (s *OpsService) loadRoutingGroupState(ctx context.Context, groupID int64) *routingGroupState {
 	accounts, err := s.routingGroupAccounts(ctx, groupID)
 	if err != nil {
 		log.Printf("[Ops] routing group snapshot: load group %d failed: %v", groupID, err)
@@ -138,11 +151,23 @@ func (s *OpsService) loadRoutingGroupMembers(ctx context.Context, groupID int64)
 	for i := range accounts {
 		ptrs[i] = &accounts[i]
 	}
-	scheduling := s.openAIGatewayService.DiagnoseAccountScheduling(ctx, ptrs)
-	loads := s.routingGroupLoads(ctx, ptrs)
-	out := make([]routingGroupMember, len(ptrs))
-	for i, a := range ptrs {
-		out[i] = routingGroupMember{account: a, scheduling: scheduling[a.ID], load: loads[a.ID]}
+	return &routingGroupState{accounts: ptrs, loads: s.routingGroupLoads(ctx, ptrs)}
+}
+
+// routingGroupMembersAt evaluates the members' scheduling blocks as of at.
+func (s *OpsService) routingGroupMembersAt(quotaCtx context.Context, g *routingGroupState, at time.Time) []routingGroupMember {
+	if g == nil {
+		return nil
+	}
+	scheduling := s.openAIGatewayService.diagnoseAccountSchedulingAt(quotaCtx, g.accounts, at)
+	out := make([]routingGroupMember, len(g.accounts))
+	for i, a := range g.accounts {
+		out[i] = routingGroupMember{
+			account:      a,
+			scheduling:   scheduling[a.ID],
+			load:         g.loads[a.ID],
+			quotaLimited: routingQuotaLimited(quotaCtx, a),
+		}
 	}
 	return out
 }
@@ -163,6 +188,8 @@ func (s *OpsService) routingGroupAccounts(ctx context.Context, groupID int64) ([
 	return append([]Account(nil), cached...), nil
 }
 
+// routingGroupLoads batch-reads current and waiting counts (one Redis round
+// trip for the whole group, same source as GetAccountWaitingCount).
 func (s *OpsService) routingGroupLoads(ctx context.Context, accounts []*Account) map[int64]*AccountLoadInfo {
 	if s.concurrencyService == nil || len(accounts) == 0 {
 		return nil

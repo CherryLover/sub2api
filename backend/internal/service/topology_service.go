@@ -429,14 +429,8 @@ func topologyAccountStatus(acc *Account, now time.Time, cooldowns map[int64]time
 	if !acc.Schedulable {
 		return TopologyAccountDisabled, "暂停调度", nil
 	}
-	if topologyFuture(acc.RateLimitResetAt, now) {
-		v := *acc.RateLimitResetAt
-		return TopologyAccountRateLimited, "限流中", &v
-	}
+	// 限流 / 过载是 (账号, 模型) 级冷却，不再让整个账号显示为"限流中"。
 	var recoverAt *time.Time
-	if topologyFuture(acc.OverloadUntil, now) {
-		recoverAt = topologyLater(recoverAt, *acc.OverloadUntil)
-	}
 	if topologyFuture(acc.TempUnschedulableUntil, now) {
 		recoverAt = topologyLater(recoverAt, *acc.TempUnschedulableUntil)
 	}

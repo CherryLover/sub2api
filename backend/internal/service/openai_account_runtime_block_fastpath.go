@@ -55,13 +55,17 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	if s != nil {
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 	}
-	// Capacity shedding describes this request, not account health. Keep the
-	// account schedulable while the request-local retry budget handles recovery.
-	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
-		return false
-	}
 	stateCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
+	// 过载降载（server_is_overloaded / slow_down）：不是账号健康问题，但上游明确要求等待
+	// （常带 retry-after，2026-12 线上见过 305s）。只冷却本次 (账号, 模型)，账号对其它
+	// 模型照常可调度；请求随即换号，不在同一账号上原地重试。
+	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
+		if s != nil && s.rateLimitService != nil && len(canonicalModel) > 0 {
+			s.rateLimitService.ApplyModelCooldown(stateCtx, account, canonicalModel[0], UpstreamThrottle{StatusCode: statusCode, Headers: headers, Body: responseBody})
+		}
+		return false
+	}
 
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIContextWindowError("", responseBody) {
 		return false
@@ -105,13 +109,12 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return true
 	}
 	if statusCode == http.StatusTooManyRequests {
-		s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody, canonicalModel...)
+		s.recordOpenAIOAuth429Storm(stateCtx, account, canonicalModel...)
 	}
 	if s.rateLimitService == nil {
 		return false
 	}
-	// 显式把 canonicalModel 透传给 HandleUpstreamError：429 的处理必须知道这次请求打的
-	// 是哪个模型，才能判断它是不是落在独立额度池上（见 handleOpenAIDedicatedQuotaPool429）。
+	// 显式把 canonicalModel 透传给 HandleUpstreamError：429 / 过载的冷却 scope 就是这个模型。
 	// stateCtx 上虽然已有 withTempUnschedulableModel，但显式传参更安全。
 	// 这里补传不会改变其它分支的行为：model-not-found 与模型级 temp-unschedulable 规则
 	// 在上面 96 / 102 行已经用同一个 canonicalModel 判过并提前 return 了。
@@ -157,49 +160,17 @@ func shouldCooldownOpenAITransientUpstreamError(statusCode int, responseBody []b
 	}
 }
 
-func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel ...string) {
-	if s == nil || !isOpenAIOAuthAccount(account) {
+// recordOpenAIOAuth429Storm 只为 429 风暴判定计数（ShouldStopOpenAIOAuth429Failover）。
+// 429 的冷却一律是 (账号, 模型) 级、由 RateLimitService 落库；这里不再做任何整号熔断。
+// Spark 影子与独立额度池模型的 429 不计入：它们只说明某个附加池耗尽，不该影响整池的 failover 决策。
+func (s *OpenAIGatewayService) recordOpenAIOAuth429Storm(ctx context.Context, account *Account, requestedModel ...string) {
+	if s == nil || !isOpenAIOAuthAccount(account) || account.IsShadow() {
 		return
 	}
-	// Spark 影子：不按 /responses 429 的 global x-codex-* 信号做内存运行时熔断(同 handle429,外审第8轮 P1)。
-	// 同时避免把 spark 的 429 计入全局 429 storm 计数(recordOpenAIOAuth429),否则会误伤母账号 failover 决策。
-	if account.IsShadow() {
-		return
-	}
-	// 独立额度池模型（codex_bengalfox / gpt-5.3-codex-spark）：这次 429 只说明该池的配额
-	// 用完了，账号的主池（gpt-5.5 / gpt-6-astra / gpt-5.6-* 共用）可能一点没动。
-	// 下面的 BlockAccountScheduling 是内存里的**整号**熔断（拿不到 reset 时还会兜底封 2 分钟），
-	// 在这里执行等于把一个附加池的耗尽放大成整号不可调度 —— 2026-09-10 线上账号 8 就是这样
-	// 在 spark 撞 429 后 7 秒内连完全无关的 gpt-6-astra 也被判限流的。
-	// 同时不计入 429 storm 计数：一个附加池的耗尽不该影响整个号池的 failover 决策（同影子的理由）。
-	// 真正该落的模型级限流由 RateLimitService.handleOpenAIDedicatedQuotaPool429 写进
-	// accounts.extra.model_rate_limits，不需要也不应该在这里再做整号动作。
 	if openAIDedicatedQuotaPoolScope(account, tempUnschedulableModel(ctx, requestedModel)) != "" {
 		return
 	}
 	s.recordOpenAIOAuth429()
-
-	now := time.Now()
-	cooldownUntil := now.Add(openAIOAuth429FallbackCooldown)
-	if s.rateLimitService != nil {
-		resetAt := s.rateLimitService.calculateOpenAI429ResetTime(headers)
-		if resetAt == nil || !resetAt.After(now) {
-			if resetUnix := parseOpenAIRateLimitResetTime(responseBody); resetUnix != nil {
-				bodyReset := time.Unix(*resetUnix, 0)
-				resetAt = &bodyReset
-			}
-		}
-		if resetAt != nil && resetAt.After(now) {
-			cooldownUntil = *resetAt
-		} else {
-			cooldown, ok := s.rateLimitService.get429FallbackCooldown(ctx, account)
-			if !ok || cooldown <= 0 {
-				return
-			}
-			cooldownUntil = now.Add(cooldown)
-		}
-	}
-	s.BlockAccountScheduling(account, cooldownUntil, "429")
 }
 
 func (s *OpenAIGatewayService) BlockAccountScheduling(account *Account, until time.Time, reason string) {

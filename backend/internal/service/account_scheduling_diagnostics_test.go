@@ -75,8 +75,7 @@ func TestDiagnoseAccountScheduling_NilGatewayReportsPersistedBlocksOnly(t *testi
 		AccountSchedulingBlockStatus,
 		AccountSchedulingBlockManualUnschedulable,
 		AccountSchedulingBlockExpired,
-		AccountSchedulingBlockOverloaded,
-		AccountSchedulingBlockRateLimited,
+		// 账号级限流 / 过载已废弃：遗留列即便有值也不再产生 block。
 		AccountSchedulingBlockTempUnschedulable,
 	}, schedulingDiagnosisSources(d2))
 	require.Equal(t, "error", d2.Blocks[0].Status)
@@ -87,7 +86,7 @@ func TestDiagnoseAccountScheduling_NilGatewayReportsPersistedBlocksOnly(t *testi
 		require.True(t, future.Equal(*block.Until), block.Source)
 		require.Equal(t, time.UTC, block.Until.Location(), block.Source)
 	}
-	require.Equal(t, "token refresh failed", d2.Blocks[5].Reason)
+	require.Equal(t, "token refresh failed", d2.Blocks[3].Reason)
 
 	require.True(t, got[3].Schedulable, "elapsed deadlines are not blocks")
 	require.Equal(t, []string{AccountSchedulingBlockQuotaExceeded}, schedulingDiagnosisSources(got[4]))

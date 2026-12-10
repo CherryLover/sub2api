@@ -143,6 +143,8 @@ type SchedulerSnapshotService struct {
 	fullRebuildRequested uint64
 	fullRebuildCompleted uint64
 	fullRebuildLastErr   error
+
+	expiryWaker schedulerExpiryWaker // 时间窗到期后重建分桶，见 scheduler_snapshot_expiry.go
 }
 
 func NewSchedulerSnapshotService(
@@ -171,6 +173,12 @@ func (s *SchedulerSnapshotService) Start() {
 	if s == nil || s.cache == nil {
 		return
 	}
+	interval := s.outboxPollInterval()
+	outboxWorker := s.outboxRepo != nil && interval > 0
+	if outboxWorker {
+		// 到期唤醒由 outbox worker 串行消费；没有 worker 就不挂表。
+		s.expiryWaker.open()
+	}
 
 	s.wg.Add(1)
 	go func() {
@@ -178,8 +186,7 @@ func (s *SchedulerSnapshotService) Start() {
 		s.runInitialRebuild()
 	}()
 
-	interval := s.outboxPollInterval()
-	if s.outboxRepo != nil && interval > 0 {
+	if outboxWorker {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -203,6 +210,7 @@ func (s *SchedulerSnapshotService) Stop() {
 	}
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
+		s.expiryWaker.close()
 	})
 	s.wg.Wait()
 }
@@ -345,10 +353,13 @@ func (s *SchedulerSnapshotService) runOutboxWorker(interval time.Duration) {
 	defer ticker.Stop()
 
 	s.pollOutbox()
+	wake := s.expiryWaker.wakeC()
 	for {
 		select {
 		case <-ticker.C:
 			s.pollOutbox()
+		case <-wake:
+			s.processExpiryWakeups()
 		case <-s.stopCh:
 			return
 		}
@@ -562,6 +573,7 @@ func (s *SchedulerSnapshotService) handleBulkAccountEvent(ctx context.Context, p
 				return err
 			}
 		}
+		s.scheduleExpiryRebuild(account)
 		for _, gid := range account.GroupIDs {
 			if gid > 0 {
 				rebuildGroupSet[gid] = struct{}{}
@@ -679,6 +691,7 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 			return err
 		}
 	}
+	s.scheduleExpiryRebuild(account)
 	if len(groupIDs) == 0 {
 		groupIDs = account.GroupIDs
 	}
@@ -1261,6 +1274,8 @@ func (s *SchedulerSnapshotService) coalesceFullRebuild(run func() error) error {
 	coveredThrough := s.fullRebuildRequested
 	s.fullRebuildStateMu.Unlock()
 
+	// 重建 SQL 看不见时间窗内的账号：先挂表，避免它们在两次全量之间隐身。
+	s.armWindowedAccounts()
 	err := run()
 
 	s.fullRebuildStateMu.Lock()

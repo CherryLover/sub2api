@@ -1,4 +1,4 @@
-// 使用记录 → 错误请求行内展开：统一归因区 / 分组选号全貌 / 尝试时间线。
+// 使用记录 → 错误请求行内展开：统一归因区 / 分组选号全貌 / 尝试路径。
 // 挂在 admin.ops.errorDiagnosis 下（由 ops.ts 引入），与 admin.routing.* 的原因码文案配合使用。
 export default {
   attributionTitle: '错误归因',
@@ -72,19 +72,52 @@ export default {
     chosen: '承接'
   },
   accounts: {
-    title: '分组账号明细',
-    account: '账号',
-    platform: '平台',
-    stage: '阶段',
-    reason: '不可承接原因',
-    recover: '预计恢复',
-    load: '负载',
-    attempts: '关联尝试',
+    title: '分组账号',
+    account: '账号 / 平台',
+    status: '状态正常',
+    quotaLimited: '有额度限制',
+    quotaOk: '额度充足',
+    model: '支持该模型',
+    cooldown: '模型冷却',
+    slot: '空位',
+    stage: '阶段 / 原因',
+    coolingCount: '冷却中 {n}',
+    waiting: '网关排队 {n}',
+    queued: '排队 {n}',
+    checksInferred: '旧记录没有逐项检查，✓ / ✗ 按选号阶段与原因推断，— 表示未知',
     onlyProblems: '只看问题账号（{n}）',
     showAll: '显示全部 {n} 个',
     fromCandidates: '旧数据只记录了候选池，未进池的账号不可见',
     partial: '本条为部分快照，健康账号已省略（同一分组 30 秒内仅保存一份完整快照）',
     partialEmpty: '健康账号已省略'
+  },
+  checks: {
+    status: { yes: '账号状态正常（status={detail}）', no: '账号状态异常或不可调度（status={detail}）', unknown: '旧记录未记录账号状态' },
+    quotaLimited: { yes: '配置了额度窗口 / 自动暂停阈值', no: '未配置额度限制', unknown: '旧记录未记录额度配置' },
+    quotaOk: { yes: '未超过任何额度阈值', no: '已超过额度阈值，自动暂停', unknown: '旧记录未记录额度情况' },
+    model: { yes: '支持模型 {detail}', no: '不支持模型 {detail}', unknown: '旧记录未记录模型支持情况' },
+    cooldown: { yes: '模型 {detail} 未在冷却', no: '模型 {detail} 正在冷却', unknown: '旧记录未记录模型冷却' },
+    slot: { yes: '有空闲并发', no: '并发已满', unknown: '旧记录未记录并发' }
+  },
+  cooldown: {
+    remaining: '剩 {time}',
+    expired: '冷却已结束',
+    wait: '等待 {n}s',
+    status: '上游 {code}',
+    overloaded: '上游 {code} 过载'
+  },
+  waitSource: {
+    header: '响应头 {name}',
+    body: '响应体 {name}',
+    default: '上游未给等待时间，按默认冷却',
+    defaultFor: '上游未给等待时间，默认冷却 {n}s'
+  },
+  headers: {
+    title: '上游响应头（{n}）',
+    show: '响应头（{n}）',
+    hide: '收起',
+    copy: '复制',
+    copied: '响应头已复制'
   },
   recover: {
     passed: '已到恢复时间',
@@ -98,8 +131,18 @@ export default {
     network: '网络错误',
     timeout: '超时'
   },
-  timeline: {
-    title: '尝试时间线',
+  attempts: {
+    title: '尝试路径',
+    attempt: '#',
+    account: '账号',
+    status: '上游状态',
+    kind: '错误类型',
+    message: '上游消息',
+    wait: '等待（来源）',
+    cooldown: '模型冷却',
+    next: '下一步',
+    duration: '耗时',
+    headers: '响应头',
     final: '最终结局',
     finalStatus: '返回客户端 {status}'
   }

@@ -49,6 +49,9 @@ type Account struct {
 
 	Schedulable bool
 
+	// 已废弃（DEPRECATED）：账号级限流 / 过载不再存在（产品规则：冷却粒度 = 账号 × 模型）。
+	// 这三列不再写入、不再参与调度，迁移 251 已将其置 NULL；ent schema 暂留，
+	// 限流一律读 Extra["model_rate_limits"]（见 model_cooldown.go）。
 	RateLimitedAt    *time.Time
 	RateLimitResetAt *time.Time
 	OverloadUntil    *time.Time
@@ -200,12 +203,6 @@ func (a *Account) IsSchedulable() bool {
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return false
 	}
-	if a.OverloadUntil != nil && now.Before(*a.OverloadUntil) {
-		return false
-	}
-	if a.RateLimitResetAt != nil && now.Before(*a.RateLimitResetAt) {
-		return false
-	}
 	if a.TempUnschedulableUntil != nil && now.Before(*a.TempUnschedulableUntil) {
 		return false
 	}
@@ -224,9 +221,9 @@ func (a *Account) IsSchedulable() bool {
 //     token 刷新耗尽 / transport·proxy 故障写入(ratelimit/token_refresh/upstream_transport),
 //     都代表**共享凭据或传输通道坏死**;影子共享母 token+proxy,故母处于该冷却期时影子也不可用。
 //
-// **刻意排除** global 维度的限流/过载窗口(RateLimitResetAt / OverloadUntil)与母账号自身的
-// 手动 Schedulable 开关:spark 影子拥有独立 spark 配额窗口,母账号 global 429(走 RateLimitResetAt)
-// 不应连坐 spark(否则重新耦合影子架构本应解耦的两条 429 道)。nil receiver 返回 false。
+// **刻意排除** 模型级冷却与母账号自身的手动 Schedulable 开关:spark 影子拥有独立 spark
+// 配额窗口,母账号 global 模型的 429 不应连坐 spark(否则重新耦合影子架构本应解耦的两条 429 道)。
+// nil receiver 返回 false。
 func (a *Account) IsCredentialUsableForShadow() bool {
 	if a == nil || !a.IsActive() {
 		return false
@@ -239,20 +236,6 @@ func (a *Account) IsCredentialUsableForShadow() bool {
 		return false
 	}
 	return true
-}
-
-func (a *Account) IsRateLimited() bool {
-	if a.RateLimitResetAt == nil {
-		return false
-	}
-	return time.Now().Before(*a.RateLimitResetAt)
-}
-
-func (a *Account) IsOverloaded() bool {
-	if a.OverloadUntil == nil {
-		return false
-	}
-	return time.Now().Before(*a.OverloadUntil)
 }
 
 func (a *Account) IsOAuth() bool {

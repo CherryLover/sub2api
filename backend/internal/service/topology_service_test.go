@@ -70,7 +70,6 @@ func TestTopologyService_SnapshotAssembly(t *testing.T) {
 	g10 := int64(10)
 	future := now.Add(10 * time.Minute)
 	soon := now.Add(2 * time.Minute)
-	past := now.Add(-time.Minute)
 	reset5h := now.Add(90 * time.Minute).UTC().Format(time.RFC3339)
 	reset7d := now.Add(-time.Hour).UTC().Format(time.RFC3339) // 已过期 → 用量归零
 	cooldown := now.Add(45 * time.Second)
@@ -104,16 +103,16 @@ func TestTopologyService_SnapshotAssembly(t *testing.T) {
 			},
 			// rate limited; 5h window doesn't exist (window 0) -> null
 			{
-				ID:               101,
-				Name:             "limited",
-				Platform:         PlatformOpenAI,
-				Type:             AccountTypeOAuth,
-				Status:           StatusActive,
-				Schedulable:      true,
-				Concurrency:      3,
-				RateLimitResetAt: &future,
-				OverloadUntil:    &soon,
-				AccountGroups:    []AccountGroup{{AccountID: 101, GroupID: 10}},
+				ID:          101,
+				Name:        "limited",
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeOAuth,
+				Status:      StatusActive,
+				Schedulable: true,
+				Concurrency: 3,
+				// 账号级限流已废弃：整号不可调度只剩临时停调等账号状态。
+				TempUnschedulableUntil: &future,
+				AccountGroups:          []AccountGroup{{AccountID: 101, GroupID: 10}},
 				Extra: map[string]any{
 					"codex_5h_used_percent":   0,
 					"codex_5h_window_minutes": 0,
@@ -123,16 +122,15 @@ func TestTopologyService_SnapshotAssembly(t *testing.T) {
 			},
 			// overload (expired rate limit) -> cooldown
 			{
-				ID:               102,
-				Name:             "hot",
-				Platform:         PlatformOpenAI,
-				Type:             AccountTypeAPIKey,
-				Status:           StatusActive,
-				Schedulable:      true,
-				Concurrency:      2,
-				OverloadUntil:    &soon,
-				RateLimitResetAt: &past,
-				GroupIDs:         []int64{10},
+				ID:                     102,
+				Name:                   "hot",
+				Platform:               PlatformOpenAI,
+				Type:                   AccountTypeAPIKey,
+				Status:                 StatusActive,
+				Schedulable:            true,
+				Concurrency:            2,
+				TempUnschedulableUntil: &soon,
+				GroupIDs:               []int64{10},
 			},
 			// hub cooldown only, pay-as-you-go
 			{
@@ -230,7 +228,7 @@ func TestTopologyService_SnapshotAssembly(t *testing.T) {
 	require.Zero(t, ok.Quota7d.UsedPercent, "expired window resets to 0")
 
 	limited := topologyFindAccount(t, snap, 101)
-	require.Equal(t, TopologyAccountRateLimited, limited.Status)
+	require.Equal(t, TopologyAccountCooldown, limited.Status)
 	require.True(t, limited.RecoverAt.Equal(future))
 	require.Nil(t, limited.Quota5h, "window_minutes 0 means no 5h window")
 	require.NotNil(t, limited.Quota7d)

@@ -54,17 +54,10 @@ func TestUpdateSessionWindow_NoQuotaHeadersDoesNotWriteUsage(t *testing.T) {
 type weeklyUsageRateLimitRepo struct {
 	sessionWindowMockRepo
 	rateLimitCalls    int
-	resetAt           time.Time
 	modelLimitCalls   int
 	modelLimitScope   string
 	modelLimitReset   time.Time
 	modelLimitReasons []string
-}
-
-func (r *weeklyUsageRateLimitRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
-	r.rateLimitCalls++
-	r.resetAt = resetAt
-	return nil
 }
 
 func (r *weeklyUsageRateLimitRepo) SetModelRateLimit(_ context.Context, _ int64, scope string, resetAt time.Time, reasons ...string) error {
@@ -86,10 +79,9 @@ func TestHandleUpstreamError_SamplesWeeklyUsageWithoutFiveHourHeaders(t *testing
 			weeklyStatus, fableStatus := "rejected", "allowed"
 			switch scenario {
 			case "shared_equal_cooldown":
-				account.RateLimitResetAt = &reset
+				account.Extra = modelCooldownExtraForTest("claude-sonnet-4-5", reset)
 			case "shared_later_cooldown":
-				later := reset.Add(time.Hour)
-				account.RateLimitResetAt = &later
+				account.Extra = modelCooldownExtraForTest("claude-sonnet-4-5", reset.Add(time.Hour))
 			case "fable_only":
 				weeklyUtilization, fableUtilization = 0.75, 1.0
 				weeklyStatus, fableStatus = "allowed", "rejected"
@@ -102,22 +94,23 @@ func TestHandleUpstreamError_SamplesWeeklyUsageWithoutFiveHourHeaders(t *testing
 			headers.Set("anthropic-ratelimit-unified-7d_oi-utilization", strconv.FormatFloat(fableUtilization, 'f', -1, 64))
 			headers.Set("anthropic-ratelimit-unified-7d_oi-reset", strconv.FormatInt(reset.Unix(), 10))
 
-			shouldDisable := svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil)
+			shouldDisable := svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, "claude-sonnet-4-5")
 
 			require.False(t, shouldDisable)
-			if scenario == "shared_no_cooldown" {
-				require.Equal(t, 1, repo.rateLimitCalls)
-				require.Equal(t, reset, repo.resetAt)
-			} else {
-				require.Zero(t, repo.rateLimitCalls, "preserve an existing cooldown and keep Fable-only limits model-scoped")
-			}
-			if scenario == "fable_only" {
+			require.Zero(t, repo.rateLimitCalls, "account-level rate limit no longer exists")
+			switch scenario {
+			case "shared_no_cooldown":
+				// 7d 窗口耗尽只冷却本次模型，时长 = 窗口 reset。
+				require.Equal(t, 1, repo.modelLimitCalls)
+				require.Equal(t, "claude-sonnet-4-5", repo.modelLimitScope)
+				require.True(t, reset.Equal(repo.modelLimitReset))
+			case "fable_only":
 				require.Equal(t, 1, repo.modelLimitCalls)
 				require.Equal(t, anthropicFableRateLimitKey, repo.modelLimitScope)
 				require.Equal(t, reset, repo.modelLimitReset)
 				require.Equal(t, []string{anthropicFableWindowReason}, repo.modelLimitReasons)
-			} else {
-				require.Zero(t, repo.modelLimitCalls)
+			default:
+				require.Zero(t, repo.modelLimitCalls, "an existing equal/later model cooldown must not be shortened or rewritten")
 			}
 			require.Empty(t, repo.sessionWindowCalls, "weekly exhaustion must not invent a 5h window")
 			require.Len(t, repo.updateExtraCalls, 1, "sample once even when a window handler returns early")

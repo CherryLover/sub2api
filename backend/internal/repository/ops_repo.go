@@ -59,9 +59,10 @@ INSERT INTO ops_error_logs (
   error_reason,
   request_body_bytes,
   reasoning_effort,
-  routing_diagnosis
+  routing_diagnosis,
+  retry_after_seconds
 ) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43
 )`
 
 func NewOpsRepository(db *sql.DB) service.OpsRepository {
@@ -175,6 +176,7 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		opsNullInt64(input.RequestBodyBytes),
 		opsNullString(input.ReasoningEffort),
 		opsRoutingDiagnosisArg(input.RoutingDiagnosis),
+		opsNullableIntPointer(input.RetryAfterSeconds),
 	}
 }
 
@@ -214,8 +216,17 @@ func opsDecodeRoutingDiagnosis(raw sql.NullString) *service.RoutingDiagnosis {
 }
 
 // opsListRoutingDiagnosisExpr 列表只取诊断摘要：group_accounts（分组全量快照，
-// 最多 200 行）在 SQL 层就剔除，不出库、不解码；展开时走详情接口取完整快照。
-const opsListRoutingDiagnosisExpr = `(e.routing_diagnosis - 'group_accounts')::text`
+// 最多 200 行）与每次尝试的 upstream_headers（最多 64 个头 × 512B）在 SQL 层就剔除，
+// 不出库、不解码；展开时走详情接口取完整快照。
+const opsListRoutingDiagnosisExpr = `(CASE
+  WHEN jsonb_typeof(e.routing_diagnosis->'attempts') = 'array' THEN jsonb_set(
+    e.routing_diagnosis - 'group_accounts',
+    '{attempts}',
+    (SELECT COALESCE(jsonb_agg(att.value - 'upstream_headers' ORDER BY att.ord), '[]'::jsonb)
+       FROM jsonb_array_elements(e.routing_diagnosis->'attempts') WITH ORDINALITY AS att(value, ord))
+  )
+  ELSE e.routing_diagnosis - 'group_accounts'
+END)::text`
 
 const opsErrorVisibleMessageExpr = `CASE
   WHEN COALESCE(e.error_message, '') LIKE 'Recovered upstream error %'

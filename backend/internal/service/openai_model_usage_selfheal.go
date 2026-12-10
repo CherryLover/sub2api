@@ -18,8 +18,8 @@ import (
 // 09-15/09-16，客户端在这段时间里一直收到**我们自己发的** 503「无可用账号」。
 //
 // 根因不是判定写错了，而是模型级限流**根本没有任何自愈入口**：写进去之后只能干等
-// rate_limit_reset_at 到点。账号级限流早在 clearOpenAIRateLimitIfCodexSnapshotHealthy
-// （account_usage_service.go）就有自愈了，模型级一直是个缺口。这个文件补上它。
+// rate_limit_reset_at 到点。这个文件补上它（账号级限流及其自愈已随模型级冷却改造一并移除，
+// 这里是唯一的限流自愈链路）。
 //
 // 【为什么数据源只能是 /wham/usage】
 // /responses 的 x-codex-* 响应头不带池名，无法自证属于哪个额度池；只有 /wham/usage 能
@@ -136,9 +136,46 @@ func (s *OpenAIQuotaService) observeModelRateLimitsForSelfHeal(ctx context.Conte
 	}
 	return &openAIModelRateLimitObservation{
 		accountID: accountID,
-		limits:    account.activeModelRateLimits(now),
+		limits:    selfHealOwnedModelRateLimits(account, now),
 	}
 }
+
+// selfHealOwnedModelRateLimits 只挑出自愈"有资格解除"的额度类冷却。
+//
+// /wham/usage 说的是额度（池余量、model_usage 可用性），它只能推翻额度推断出来的冷却：
+// model_usage 显式不可用、独立额度池耗尽、以及等待时间取自额度窗口 / 默认值的 429。
+// 上游明确要求等待的节流（Retry-After、错误体 retry-after、502/503/529 过载等）与额度无关，
+// 额度健康也不代表上游此刻不让你打——这类冷却必须等到点，自愈不得清除。
+func selfHealOwnedModelRateLimits(account *Account, now time.Time) map[string]time.Time {
+	active := account.activeModelRateLimits(now)
+	for scope := range active {
+		if !openAIModelSelfHealOwnsCooldown(account.modelRateLimitEntry(scope)) {
+			delete(active, scope)
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	return active
+}
+
+func openAIModelSelfHealOwnsCooldown(entry map[string]any) bool {
+	reason, _ := entry["reason"].(string)
+	switch reason {
+	case "", openAIModelUsageUnavailableReason, openAIDedicatedQuotaPoolLegacyReason:
+		return true
+	case ModelCooldownReasonUpstream429:
+		source, _ := entry["retry_after_source"].(string)
+		switch source {
+		case "", RetryAfterSourceDefault, RetryAfterSourceBodyResetsAt, RetryAfterSourceBodyResetsInSeconds, RetryAfterSourceHeaderCodexReset:
+			return true
+		}
+	}
+	return false
+}
+
+// openAIDedicatedQuotaPoolLegacyReason 是改造前独立额度池 429 写入的原因值，存量记录仍可能带着它。
+const openAIDedicatedQuotaPoolLegacyReason = "openai_dedicated_quota_pool_rate_limited"
 
 // applyOpenAIModelUsageSelfHeal 把 /wham/usage 的表态落到 accounts.extra.model_rate_limits。
 // 任何一步失败都只记日志：用量查询本身已经成功，不能因为自愈失败而让调用方拿不到数据。

@@ -210,7 +210,7 @@ func TestHandleGrokAccountUpstreamError_FreeUsageUsesUpstreamReset(t *testing.T)
 	account := &Account{ID: 9102, Platform: PlatformGrok, Type: AccountTypeOAuth}
 	body := []byte(`{"error":{"code":"subscription:free-usage-exhausted","message":"free usage exhausted; rolling 24-hour window"}}`)
 
-	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests,
+	svc.handleGrokAccountUpstreamError(grokModelTestCtx(), account, http.StatusTooManyRequests,
 		http.Header{"Retry-After": []string{"3600"}}, body)
 
 	require.Zero(t, repo.tempUnschedCalls)

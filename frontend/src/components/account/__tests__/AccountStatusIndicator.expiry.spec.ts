@@ -1,7 +1,7 @@
 /**
  * AccountStatusIndicator —— 「到期即失效」状态的时间响应性回归测试
  *
- * 这些状态（429 限流 / 529 超载 / 临时不可调度 / 模型级限流）在后端是惰性判定的：
+ * 这些状态（临时不可调度 / 模型级冷却 / 积分耗尽）在后端是惰性判定的：
  * reset 时刻到了，DB 里那一行一个字节都不会变，列表 ETag 也不会变，自动刷新拿到
  * 304、增量合并保留旧对象引用 —— 于是前端 computed 永远不重算，徽标渲染之后就冻住。
  *
@@ -104,36 +104,18 @@ describe('AccountStatusIndicator 状态到期自动消失', () => {
     vi.useRealTimers()
   })
 
-  it('429 限流徽标在 rate_limit_reset_at 到期后自行消失（核心回归）', async () => {
+  it('账号级 rate_limit_reset_at / overload_until 已废弃：即使在未来也不再画 429 / 529 徽标', () => {
     const wrapper = mountIndicator(
       makeAccount({
         rate_limited_at: at(-60_000),
-        rate_limit_reset_at: at(1_000)
+        rate_limit_reset_at: at(10 * 60_000),
+        overload_until: at(10 * 60_000)
       })
     )
 
-    expect(wrapper.text()).toContain('admin.accounts.status.rateLimited')
-    expect(wrapper.text()).toContain('429')
-
-    // 不重新挂载、不改 props，只是时间过去了
-    await advance(NOW_TICK_INTERVAL_MS)
-
     expect(wrapper.text()).not.toContain('admin.accounts.status.rateLimited')
-    expect(wrapper.text()).not.toContain('429')
-    expect(wrapper.text()).toContain('admin.accounts.status.active')
-
-    wrapper.unmount()
-  })
-
-  it('529 超载徽标在 overload_until 到期后自行消失', async () => {
-    const wrapper = mountIndicator(makeAccount({ overload_until: at(1_000) }))
-
-    expect(wrapper.text()).toContain('admin.accounts.status.overloaded')
-    expect(wrapper.text()).toContain('529')
-
-    await advance(NOW_TICK_INTERVAL_MS)
-
     expect(wrapper.text()).not.toContain('admin.accounts.status.overloaded')
+    expect(wrapper.text()).not.toContain('429')
     expect(wrapper.text()).not.toContain('529')
     expect(wrapper.text()).toContain('admin.accounts.status.active')
 
@@ -216,31 +198,6 @@ describe('AccountStatusIndicator 状态到期自动消失', () => {
     wrapper.unmount()
   })
 
-  it('429 倒计时文字随时间递减', async () => {
-    const wrapper = mountIndicator(makeAccount({ rate_limit_reset_at: at(10 * 60_000) }))
-
-    expect(wrapper.text()).toContain('admin.accounts.status.rateLimitedAutoResume|10m')
-
-    await advance(4 * 60_000)
-    expect(wrapper.text()).toContain('admin.accounts.status.rateLimitedAutoResume|6m')
-
-    await advance(5 * 60_000)
-    expect(wrapper.text()).toContain('admin.accounts.status.rateLimitedAutoResume|1m')
-
-    wrapper.unmount()
-  })
-
-  it('529 倒计时文字随时间递减', async () => {
-    const wrapper = mountIndicator(makeAccount({ overload_until: at(10 * 60_000) }))
-
-    expect(wrapper.text()).toContain('10m to lift')
-
-    await advance(7 * 60_000)
-    expect(wrapper.text()).toContain('3m to lift')
-
-    wrapper.unmount()
-  })
-
   it('模型级限流倒计时文字随时间递减', async () => {
     const wrapper = mountIndicator(
       makeAccount({
@@ -291,7 +248,12 @@ describe('AccountStatusIndicator 状态到期自动消失', () => {
 
   it('账号列表里的多行共用同一个心跳定时器', async () => {
     const rows = Array.from({ length: 25 }, (_, index) =>
-      mountIndicator(makeAccount({ id: index + 1, rate_limit_reset_at: at(1_000) }))
+      mountIndicator(
+        makeAccount({
+          id: index + 1,
+          extra: { model_rate_limits: { 'claude-sonnet-4-5': { rate_limit_reset_at: at(1_000) } } }
+        })
+      )
     )
 
     // 25 行 → 依然只有 1 个定时器
@@ -300,7 +262,7 @@ describe('AccountStatusIndicator 状态到期自动消失', () => {
     await advance(NOW_TICK_INTERVAL_MS)
 
     for (const row of rows) {
-      expect(row.text()).not.toContain('429')
+      expect(row.text()).not.toContain('CSon45')
     }
 
     rows.forEach(row => row.unmount())

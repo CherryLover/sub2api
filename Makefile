@@ -35,7 +35,14 @@ FRONTEND_CRITICAL_VITEST := \
 	src/features/channel-monitor-v2/__tests__/designSystem.structure.spec.ts \
 	src/features/channel-monitor-v2/__tests__/monitorFormat.spec.ts \
 	src/features/channel-monitor-v2/__tests__/monitorZoom.spec.ts \
-	src/features/quota-window-history/__tests__/quotaWindowHistory.spec.ts
+	src/features/quota-window-history/__tests__/quotaWindowHistory.spec.ts \
+	src/components/admin/errorDiagnosis/__tests__/RoutingMscTables.spec.ts \
+	src/utils/__tests__/errorDiagnosisChecks.spec.ts \
+	src/features/quota-window-history/__tests__/QuotaWindowHistoryView.spec.ts \
+	src/components/account/__tests__/AccountCooldownNotice.spec.ts \
+	src/components/account/__tests__/AccountStatusIndicator.expiry.spec.ts \
+	src/utils/__tests__/modelCooldown.spec.ts \
+	src/utils/__tests__/cooldownTime.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend

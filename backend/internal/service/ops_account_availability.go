@@ -60,8 +60,11 @@ func (s *OpsService) GetAccountAvailabilityStats(ctx context.Context, platformFi
 			isTempUnsched = true
 		}
 
-		isRateLimited := acc.RateLimitResetAt != nil && now.Before(*acc.RateLimitResetAt)
-		isOverloaded := acc.OverloadUntil != nil && now.Before(*acc.OverloadUntil)
+		// 账号级限流 / 过载已废弃：rate_limited 表示"至少一个模型正在冷却"，
+		// reset_at 取其中最晚的一个；overloaded 不再单独存在（过载也是模型冷却）。
+		cooldownUntil := latestModelCooldownUntil(acc.activeModelRateLimits(now))
+		isRateLimited := cooldownUntil != nil
+		isOverloaded := false
 		hasError := acc.Status == StatusError
 
 		// Normalize exclusive status flags so the UI doesn't show conflicting badges.
@@ -144,18 +147,11 @@ func (s *OpsService) GetAccountAvailabilityStats(ctx context.Context, platformFi
 			SchedulingBlocks: diagnosis.Blocks,
 		}
 
-		if isRateLimited && acc.RateLimitResetAt != nil {
-			item.RateLimitResetAt = acc.RateLimitResetAt
-			remainingSec := int64(time.Until(*acc.RateLimitResetAt).Seconds())
+		if isRateLimited {
+			item.RateLimitResetAt = cooldownUntil
+			remainingSec := int64(time.Until(*cooldownUntil).Seconds())
 			if remainingSec > 0 {
 				item.RateLimitRemainingSec = &remainingSec
-			}
-		}
-		if isOverloaded && acc.OverloadUntil != nil {
-			item.OverloadUntil = acc.OverloadUntil
-			remainingSec := int64(time.Until(*acc.OverloadUntil).Seconds())
-			if remainingSec > 0 {
-				item.OverloadRemainingSec = &remainingSec
 			}
 		}
 		if isTempUnsched && acc.TempUnschedulableUntil != nil {

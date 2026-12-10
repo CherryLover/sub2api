@@ -379,7 +379,7 @@ type epTrackingRepo struct {
 	tempCalls        int
 }
 
-func (r *epTrackingRepo) SetRateLimited(_ context.Context, id int64, _ time.Time) error {
+func (r *epTrackingRepo) SetModelRateLimit(_ context.Context, id int64, _ string, _ time.Time, _ ...string) error {
 	r.rateLimitedCalls++
 	r.rateLimitedID = id
 	return nil

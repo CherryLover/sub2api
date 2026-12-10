@@ -1,5 +1,5 @@
 /**
- * AccountActionMenu —— 限流/超载/临时不可调度到期后「恢复状态」入口自行隐藏
+ * AccountActionMenu —— 模型冷却/临时不可调度到期后「恢复状态」入口自行隐藏
  *
  * 与 AccountStatusIndicator 同一个根因：这些状态靠 `now > *_at` 惰性判定，
  * new Date() 不是响应式依赖，菜单打开期间跨过 reset 时刻不会重算。
@@ -69,8 +69,6 @@ describe('AccountActionMenu 状态到期', () => {
   })
 
   it.each([
-    ['rate_limit_reset_at', { rate_limit_reset_at: at(1_000) }],
-    ['overload_until', { overload_until: at(1_000) }],
     ['temp_unschedulable_until', { temp_unschedulable_until: at(1_000) }],
     [
       'model_rate_limits',
@@ -94,6 +92,44 @@ describe('AccountActionMenu 状态到期', () => {
     await nextTick()
 
     expect(bodyText()).not.toContain('admin.accounts.recoverState')
+
+    wrapper.unmount()
+  })
+
+  it('账号级 rate_limit_reset_at / overload_until 已废弃，不再触发「恢复状态」', () => {
+    const wrapper = mount(AccountActionMenu, {
+      props: {
+        show: true,
+        account: makeAccount({ rate_limit_reset_at: at(60_000), overload_until: at(60_000) }),
+        anchorRect,
+      },
+      attachTo: document.body,
+    })
+
+    expect(bodyText()).not.toContain('admin.accounts.recoverState')
+    expect(bodyText()).not.toContain('admin.accounts.modelCooldown.clearAction')
+
+    wrapper.unmount()
+  })
+
+  it('模型冷却中显示「清除模型冷却」并发出事件，到期后自行消失', async () => {
+    const account = makeAccount({
+      extra: { model_rate_limits: { 'gpt-5': { rate_limit_reset_at: at(1_000) } } },
+    })
+    const wrapper = mount(AccountActionMenu, {
+      props: { show: true, account, anchorRect },
+      attachTo: document.body,
+    })
+
+    const button = document.body.querySelector('[data-testid="account-menu-clear-model-cooldown"]') as HTMLButtonElement
+    expect(button?.textContent).toContain('admin.accounts.modelCooldown.clearAction')
+    button.click()
+    await nextTick()
+    expect(wrapper.emitted('clear-model-cooldown')?.[0]).toEqual([account])
+
+    vi.advanceTimersByTime(NOW_TICK_INTERVAL_MS)
+    await nextTick()
+    expect(bodyText()).not.toContain('admin.accounts.modelCooldown.clearAction')
 
     wrapper.unmount()
   })

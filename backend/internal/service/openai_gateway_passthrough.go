@@ -768,6 +768,7 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		AccountName:          account.Name,
 		UpstreamStatusCode:   resp.StatusCode,
 		UpstreamRequestID:    resp.Header.Get("x-request-id"),
+		Headers:              CaptureUpstreamHeaders(resp.Header),
 		Passthrough:          true,
 		Kind:                 "failover",
 		Message:              upstreamMsg,
@@ -832,6 +833,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		AccountName:          account.Name,
 		UpstreamStatusCode:   resp.StatusCode,
 		UpstreamRequestID:    resp.Header.Get("x-request-id"),
+		Headers:              CaptureUpstreamHeaders(resp.Header),
 		Passthrough:          true,
 		Kind:                 "http_error",
 		Message:              upstreamMsg,
@@ -1475,8 +1477,7 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverError(
 		headers = responseHeaders[0].Clone()
 	}
 	// 流内 failed 事件承载于 HTTP 200，响应头是正常配额快照而非限流信号，
-	// 不写账号级限流/封禁状态；重试与切号由 failover 引擎按
-	// StatusCode/RetryableOnSameAccount 决定。
+	// 不写账号级封禁状态；节流事件只写模型级冷却（见 applyOpenAIStreamThrottleCooldown）。
 	message = s.recordOpenAIStreamUpstreamError(c, account, passthrough, upstreamRequestID, "failover", payload, message)
 	errType := "upstream_error"
 	if statusCode == http.StatusTooManyRequests {
@@ -1488,13 +1489,36 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverError(
 			"message": message,
 		},
 	})
-	return &UpstreamFailoverError{
+	failoverErr := &UpstreamFailoverError{
 		StatusCode:             statusCode,
 		ResponseBody:           body,
 		ResponseHeaders:        headers,
 		RetryableOnSameAccount: openAIStreamFailedEventRetryableOnSameAccount(account, payload, message),
 		RequestScopedTransient: isOpenAIUpstreamCapacityShedEvent(payload),
 	}
+	// 流内的节流事件（server_is_overloaded / rate_limit_exceeded，常内嵌 error.headers.retry-after）
+	// 同样只冷却本次 (账号, 模型)。上游给了等待时间时不在同账号原地重试，立即换号。
+	if s.applyOpenAIStreamThrottleCooldown(c, account, statusCode, payload) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+	}
+	return failoverErr
+}
+
+// applyOpenAIStreamThrottleCooldown 对流内节流事件写模型级冷却；返回上游是否给出了等待时间。
+// 模型取自本请求路由轨迹（请求模型 → 账号映射），与调度器读取冷却的 key 一致。
+func (s *OpenAIGatewayService) applyOpenAIStreamThrottleCooldown(c *gin.Context, account *Account, statusCode int, payload []byte) bool {
+	if account == nil || len(payload) == 0 || !IsUpstreamThrottle(statusCode, nil, payload) {
+		return false
+	}
+	_, _, hasWait := ParseUpstreamRetryAfter(statusCode, nil, payload, time.Now())
+	if s == nil || s.rateLimitService == nil || c == nil || c.Request == nil {
+		return hasWait
+	}
+	ctx, cancel := openAIAccountStateContext(c.Request.Context())
+	defer cancel()
+	s.rateLimitService.ApplyModelCooldown(ctx, account, modelCooldownRequestModelFromGin(c), UpstreamThrottle{StatusCode: statusCode, Body: payload})
+	return hasWait
 }
 
 func (s *OpenAIGatewayService) nonStreamingTerminalFailureFailover(

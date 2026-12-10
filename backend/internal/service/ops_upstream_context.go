@@ -235,6 +235,10 @@ type OpsUpstreamErrorEvent struct {
 
 	Message string `json:"message,omitempty"`
 	Detail  string `json:"detail,omitempty"`
+
+	// Headers is the redacted upstream response header set of this attempt
+	// (see CaptureUpstreamHeaders); nil when no upstream response was received.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {

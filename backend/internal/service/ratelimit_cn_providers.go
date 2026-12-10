@@ -39,9 +39,12 @@ func (s *RateLimitService) handleCNProviderConcurrencyLimit403(
 	ctx context.Context,
 	account *Account,
 ) {
-	// Concurrency exhaustion is brief; reuse the configurable seconds-based
-	// 429 fallback instead of taking the entire account offline for 10 minutes.
-	s.apply429FallbackRateLimit(ctx, account, cnConcurrencyLimitReasonPrefix)
+	// Concurrency exhaustion is brief: a model-scoped cooldown with the default
+	// (seconds-based) duration instead of taking the entire account offline.
+	s.ApplyModelCooldown(ctx, account, tempUnschedulableModel(ctx, nil), UpstreamThrottle{
+		StatusCode: http.StatusForbidden,
+		Reason:     cnConcurrencyLimitReasonPrefix,
+	})
 }
 
 // cnBalanceLowReason 构造余额不足临时停调的 reason（带稳定前缀）。
@@ -112,61 +115,12 @@ func (s *RateLimitService) cnBalanceCooldownDuration() time.Duration {
 	return cooldown
 }
 
-// cnProviderQuotaSnapshotReset 读取 Coding Plan 账号快照中最早一个仍在未来的窗口
-// 重置时间（5h / weekly）。429 多数由 5h 滚动窗口触发，取较早的重置点可避免
-// 把账号冷却到 weekly 重置（可达数天）的过度停调；如果确是 weekly 窗口耗尽，
-// 周期额度探测刷新快照后阈值评估会再次停调到正确的时间点。
-// 无快照或均已过期返回 nil。
-func cnProviderQuotaSnapshotReset(account *Account, now time.Time) *time.Time {
-	if account == nil || !account.IsCNProvider() || !account.IsCodingPlan() || len(account.Extra) == 0 {
-		return nil
-	}
-	provider := account.Platform
-	var earliest *time.Time
-	for _, suffix := range []string{cnExtraSuffix5hReset, cnExtraSuffixWeeklyReset} {
-		t := parseSchedulingResetAt(account.Extra[cnExtraKey(provider, suffix)])
-		if t == nil || !t.After(now) {
-			continue
-		}
-		if earliest == nil || t.Before(*earliest) {
-			earliest = t
-		}
-	}
-	return earliest
-}
-
-// applyCNProviderReactive429 处理国产供应商的 429 响应。
-// 返回 true 表示已处理（调用方应 return），false 表示未命中、继续走默认 429 逻辑。
-func (s *RateLimitService) applyCNProviderReactive429(
-	ctx context.Context,
-	account *Account,
-	headers http.Header,
-	responseBody []byte,
-) bool {
-	if !account.IsCNProvider() {
+// applyCNProviderReactive429 处理国产供应商的 429 响应：余额不足文案 → 可恢复临时停调
+// （含智谱 payg 这类无余额端点的场景）。返回 true 表示已处理（调用方应 return）。
+func (s *RateLimitService) applyCNProviderReactive429(ctx context.Context, account *Account, responseBody []byte) bool {
+	if !account.IsCNProvider() || !cnProviderResponseIndicatesInsufficientBalance(responseBody) {
 		return false
 	}
-	// 1) 余额不足文案：可恢复临时停调（含智谱 payg 这类无余额端点的场景）。
-	if cnProviderResponseIndicatesInsufficientBalance(responseBody) {
-		s.handleCNProviderInsufficientBalance(ctx, account, extractUpstreamErrorMessage(responseBody))
-		return true
-	}
-	// 2) Coding Plan 窗口耗尽：冷却到快照中最早的窗口重置点（见
-	// cnProviderQuotaSnapshotReset：429 多由 5h 窗口触发，取较早点避免过度停调）。
-	if account.IsCodingPlan() {
-		if until := cnProviderQuotaSnapshotReset(account, time.Now()); until != nil {
-			s.notifyAccountSchedulingBlocked(account, *until, "429")
-			if err := s.accountRepo.SetRateLimited(ctx, account.ID, *until); err != nil {
-				slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
-				return true
-			}
-			slog.Info("cn_coding_plan_rate_limited",
-				"account_id", account.ID,
-				"platform", account.Platform,
-				"reset_at", *until,
-			)
-			return true
-		}
-	}
-	return false
+	s.handleCNProviderInsufficientBalance(ctx, account, extractUpstreamErrorMessage(responseBody))
+	return true
 }

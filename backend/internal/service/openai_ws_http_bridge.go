@@ -392,6 +392,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if writeClientMessage == nil {
 		return nil, errors.New("client websocket writer is nil")
 	}
+	// WS 多轮：每轮客户端模型（渠道映射前，与调度器同源）是本轮冷却 scope 的权威来源，
+	// 覆盖连接级（ctx 与 gin）绑定与只记得首轮模型的路由轨迹。
+	ctx = BindModelCooldownRequestModel(ctx, c, originalModel)
 	responseModelObserver := &upstreamResponseModelObserver{}
 
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
@@ -708,7 +711,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					shouldFailover = false
 				} else {
 					shouldFailover = s.shouldFailoverGrokUpstreamError(statusCode, upstreamMessage)
-					s.handleGrokAccountUpstreamError(ctx, account, statusCode, resp.Header, upstreamMessage)
+					s.handleGrokAccountUpstreamError(withGrokTeamRateLimitModel(ctx, resolveGrokWSUpstreamModel(account, body, originalModel)), account, statusCode, resp.Header, upstreamMessage)
 				}
 			} else if eventType == "error" && shouldFailover && !requestScopedCapacity {
 				accountStatus := statusCode

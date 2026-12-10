@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -43,6 +44,8 @@ func Example_routingDiagnosisGroupSnapshot() {
 		}},
 		Reason: OpsNoAccountReasonExcluded,
 		Raw:    "no available accounts (pool=2, filtered: excluded=1 model_rate_limited=1)",
+		// 最后一次选号：2026-12-09 09:59:30Z，调度器按 openai 平台匹配。
+		selection: routingSelectionMark{at: time.Date(2026, 12, 9, 9, 59, 30, 0, time.UTC), platform: PlatformOpenAI},
 	}
 	errored := account(4, "acc-d")
 	errored.Status = StatusError
@@ -50,13 +53,26 @@ func Example_routingDiagnosisGroupSnapshot() {
 	quotaPaused := AccountSchedulingDiagnosis{Blocks: []AccountSchedulingBlock{{
 		Source: AccountSchedulingBlockQuotaAutoPause, Window: "5h", Threshold: 0.9, Utilization: 0.96,
 	}}}
+	quotaUsed := account(3, "acc-c")
+	quotaUsed.Extra = map[string]any{"codex_5h_used_percent": 96.0, "codex_7d_used_percent": 41.0}
+	cooling := account(5, "acc-e")
+	cooling.Extra = map[string]any{modelRateLimitsKey: map[string]any{"gpt-5": map[string]any{
+		"rate_limited_at":     "2026-12-09T09:59:00Z",
+		"rate_limit_reset_at": "2026-12-09T10:04:05Z",
+		"reason":              "upstream_502_overloaded",
+		"retry_after_seconds": 305.0,
+		"retry_after_source":  "body:headers.retry-after",
+	}}}
+	stale := account(6, "acc-f")
 	members := []routingGroupMember{
-		{account: account(1, "acc-a"), load: &AccountLoadInfo{AccountID: 1, CurrentConcurrency: 1}},
+		{account: account(1, "acc-a"), load: &AccountLoadInfo{AccountID: 1, CurrentConcurrency: 1, WaitingCount: 2}},
 		{account: account(2, "acc-b")},
-		{account: account(3, "acc-c"), scheduling: quotaPaused},
+		{account: quotaUsed, scheduling: quotaPaused, quotaLimited: true},
 		{account: errored},
+		{account: cooling},
+		{account: stale},
 	}
-	attachRoutingGroupSnapshot(d, members, PlatformOpenAI)
+	attachRoutingGroupSnapshot(context.Background(), d, members, PlatformComposite)
 	out, _ := json.MarshalIndent(d, "", "  ")
 	fmt.Println(string(out))
 	// Output:
@@ -104,10 +120,11 @@ func Example_routingDiagnosisGroupSnapshot() {
 	//   "reason": "excluded",
 	//   "raw": "no available accounts (pool=2, filtered: excluded=1 model_rate_limited=1)",
 	//   "summary": {
-	//     "total": 4,
+	//     "total": 6,
 	//     "in_pool": 2,
 	//     "eligible": 1,
-	//     "tried": 1
+	//     "tried": 1,
+	//     "waiting": 2
 	//   },
 	//   "group_accounts": [
 	//     {
@@ -121,7 +138,17 @@ func Example_routingDiagnosisGroupSnapshot() {
 	//       "load_max": 5,
 	//       "attempts": [
 	//         1
-	//       ]
+	//       ],
+	//       "checks": {
+	//         "status_ok": true,
+	//         "quota_limited": false,
+	//         "quota_ok": true,
+	//         "model_supported": true,
+	//         "model_cooldown": false,
+	//         "has_slot": true
+	//       },
+	//       "load_waiting": 2,
+	//       "captured_at": "2026-12-09T09:59:30Z"
 	//     },
 	//     {
 	//       "account_id": 2,
@@ -133,7 +160,19 @@ func Example_routingDiagnosisGroupSnapshot() {
 	//       "reason": "model_rate_limited",
 	//       "recover_at": "2026-12-09T10:00:00Z",
 	//       "load_current": 0,
-	//       "load_max": 5
+	//       "load_max": 5,
+	//       "checks": {
+	//         "status_ok": true,
+	//         "quota_limited": false,
+	//         "quota_ok": true,
+	//         "model_supported": true,
+	//         "model_cooldown": true,
+	//         "has_slot": true
+	//       },
+	//       "load_waiting": 0,
+	//       "cooldown_until": "2026-12-09T10:00:00Z",
+	//       "cooldown_reason": "model_rate_limited",
+	//       "captured_at": "2026-12-09T09:59:30Z"
 	//     },
 	//     {
 	//       "account_id": 3,
@@ -145,7 +184,19 @@ func Example_routingDiagnosisGroupSnapshot() {
 	//       "reason": "quota_auto_pause_5h",
 	//       "reason_detail": "5h window used 96% (threshold 90%)",
 	//       "load_current": 0,
-	//       "load_max": 5
+	//       "load_max": 5,
+	//       "checks": {
+	//         "status_ok": true,
+	//         "quota_limited": true,
+	//         "quota_ok": false,
+	//         "model_supported": true,
+	//         "model_cooldown": false,
+	//         "has_slot": true
+	//       },
+	//       "quota_5h_used_pct": 96,
+	//       "quota_7d_used_pct": 41,
+	//       "load_waiting": 0,
+	//       "captured_at": "2026-12-09T09:59:30Z"
 	//     },
 	//     {
 	//       "account_id": 4,
@@ -157,7 +208,64 @@ func Example_routingDiagnosisGroupSnapshot() {
 	//       "reason": "account_status_error",
 	//       "reason_detail": "Access token revoked (401)",
 	//       "load_current": 0,
-	//       "load_max": 5
+	//       "load_max": 5,
+	//       "checks": {
+	//         "status_ok": false,
+	//         "quota_limited": false,
+	//         "quota_ok": true,
+	//         "model_supported": true,
+	//         "model_cooldown": false,
+	//         "has_slot": true
+	//       },
+	//       "load_waiting": 0,
+	//       "captured_at": "2026-12-09T09:59:30Z"
+	//     },
+	//     {
+	//       "account_id": 5,
+	//       "account_name": "acc-e",
+	//       "platform": "openai",
+	//       "status": "active",
+	//       "schedulable": true,
+	//       "stage": "not_in_pool",
+	//       "reason": "model_rate_limited",
+	//       "reason_detail": "upstream_502_overloaded · retry-after 305s (body:headers.retry-after)",
+	//       "recover_at": "2026-12-09T10:04:05Z",
+	//       "load_current": 0,
+	//       "load_max": 5,
+	//       "checks": {
+	//         "status_ok": true,
+	//         "quota_limited": false,
+	//         "quota_ok": true,
+	//         "model_supported": true,
+	//         "model_cooldown": true,
+	//         "has_slot": true
+	//       },
+	//       "load_waiting": 0,
+	//       "cooldown_until": "2026-12-09T10:04:05Z",
+	//       "cooldown_reason": "upstream_502_overloaded",
+	//       "captured_at": "2026-12-09T09:59:30Z"
+	//     },
+	//     {
+	//       "account_id": 6,
+	//       "account_name": "acc-f",
+	//       "platform": "openai",
+	//       "status": "active",
+	//       "schedulable": true,
+	//       "stage": "not_in_pool",
+	//       "reason": "not_in_snapshot",
+	//       "reason_detail": "schedulable at selection time but absent from the scheduler pool",
+	//       "load_current": 0,
+	//       "load_max": 5,
+	//       "checks": {
+	//         "status_ok": true,
+	//         "quota_limited": false,
+	//         "quota_ok": true,
+	//         "model_supported": true,
+	//         "model_cooldown": false,
+	//         "has_slot": true
+	//       },
+	//       "load_waiting": 0,
+	//       "captured_at": "2026-12-09T09:59:30Z"
 	//     }
 	//   ]
 	// }

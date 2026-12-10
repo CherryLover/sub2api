@@ -49,6 +49,7 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, fmt.Errorf("parse responses request: %w", err)
 	}
 	originalModel := responsesReq.Model
+	ctx = bindModelCooldownRequest(ctx, c, originalModel) // 冷却 scope = 调度器选号用的请求模型
 	clientStream := responsesReq.Stream
 
 	// Resolve the final upstream model before model-specific conversion.
@@ -170,6 +171,7 @@ func (s *GatewayService) ForwardAsResponses(
 				AccountName:        account.Name,
 				UpstreamStatusCode: resp.StatusCode,
 				UpstreamRequestID:  resp.Header.Get("x-request-id"),
+				Headers:            CaptureUpstreamHeaders(resp.Header),
 				Kind:               "failover",
 				Message:            upstreamMsg,
 			})

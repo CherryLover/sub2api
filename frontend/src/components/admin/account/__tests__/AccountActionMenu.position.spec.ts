@@ -12,7 +12,7 @@ const account = {
   platform: 'openai',
   type: 'oauth',
   status: 'active',
-  rate_limit_reset_at: '2099-01-01T00:00:00Z'
+  extra: { model_rate_limits: { 'gpt-5': { rate_limit_reset_at: '2099-01-01T00:00:00Z' } } }
 } as Account
 
 let menuHeight: number

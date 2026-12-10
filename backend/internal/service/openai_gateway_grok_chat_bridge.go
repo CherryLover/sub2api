@@ -631,6 +631,7 @@ func (s *OpenAIGatewayService) forwardGrokChatCompletionsViaResponses(
 			AccountName:        account.Name,
 			UpstreamStatusCode: resp.StatusCode,
 			UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
+			Headers:            CaptureUpstreamHeaders(resp.Header),
 			Kind:               kind,
 			Message:            upstreamMsg,
 		})

@@ -99,11 +99,6 @@ type stubAntigravityAccountRepo struct {
 	extraUpdateCalls    []extraUpdateCall
 }
 
-func (s *stubAntigravityAccountRepo) SetRateLimited(ctx context.Context, id int64, resetAt time.Time) error {
-	s.rateCalls = append(s.rateCalls, rateLimitCall{accountID: id, resetAt: resetAt})
-	return nil
-}
-
 func (s *stubAntigravityAccountRepo) SetModelRateLimit(ctx context.Context, id int64, modelKey string, resetAt time.Time, reason ...string) error {
 	s.modelRateLimitCalls = append(s.modelRateLimitCalls, modelRateLimitCall{accountID: id, modelKey: modelKey, resetAt: resetAt})
 	return nil
@@ -318,9 +313,10 @@ func TestAccountIsSchedulableForModel_AntigravityRateLimits(t *testing.T) {
 		Schedulable: true,
 	}
 
+	// 遗留的账号级限流列已废弃：即便有值也不再整号拦截。
 	account.RateLimitResetAt = &future
-	require.False(t, account.IsSchedulableForModel("claude-sonnet-4-5"))
-	require.False(t, account.IsSchedulableForModel("gemini-3-flash"))
+	require.True(t, account.IsSchedulableForModel("claude-sonnet-4-5"))
+	require.True(t, account.IsSchedulableForModel("gemini-3-flash"))
 
 	account.RateLimitResetAt = nil
 	require.True(t, account.IsSchedulableForModel("claude-sonnet-4-5"))
@@ -554,7 +550,7 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 		modelName                        string
 	}{
 		{
-			name:    "OAuth account with short delay (< 7s) - smart retry",
+			name:    "OAuth account with short delay (< 7s) - rate limit model and switch (no same-account wait)",
 			account: oauthAccount,
 			body: `{
 				"error": {
@@ -565,13 +561,12 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 					]
 				}
 			}`,
-			expectedShouldRetry:     true,
-			expectedShouldRateLimit: false,
-			minWait:                 1 * time.Second, // 0.5s < 1s, 使用最小等待时间 1s
+			expectedShouldRetry:     false,
+			expectedShouldRateLimit: true,
 			modelName:               "claude-opus-4",
 		},
 		{
-			name:    "SetupToken account with short delay - smart retry",
+			name:    "SetupToken account with short delay - rate limit model and switch (no same-account wait)",
 			account: setupTokenAccount,
 			body: `{
 				"error": {
@@ -582,9 +577,8 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 					]
 				}
 			}`,
-			expectedShouldRetry:     true,
-			expectedShouldRateLimit: false,
-			minWait:                 3 * time.Second,
+			expectedShouldRetry:     false,
+			expectedShouldRateLimit: true,
 			modelName:               "gemini-3-flash",
 		},
 		{
@@ -604,7 +598,7 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 			modelName:               "claude-sonnet-4-5",
 		},
 		{
-			name:    "Upstream account with short delay - smart retry",
+			name:    "Upstream account with short delay - rate limit model and switch (no same-account wait)",
 			account: upstreamAccount,
 			body: `{
 				"error": {
@@ -615,9 +609,8 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 					]
 				}
 			}`,
-			expectedShouldRetry:     true,
-			expectedShouldRateLimit: false,
-			minWait:                 2 * time.Second,
+			expectedShouldRetry:     false,
+			expectedShouldRateLimit: true,
 			modelName:               "claude-sonnet-4-5",
 		},
 		{
@@ -705,7 +698,7 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 			}`,
 			expectedShouldRetry:     false,
 			expectedShouldRateLimit: true,
-			minWait:                 30 * time.Second,
+			minWait:                 antigravityDefaultRateLimitDuration,
 			modelName:               "claude-sonnet-4-5",
 		},
 	}
@@ -837,16 +830,9 @@ func TestSetAntigravityModelRateLimits_GeminiWritesFamilyScope(t *testing.T) {
 	account := &Account{ID: 789, Platform: PlatformAntigravity}
 	resetAt := time.Now().Add(30 * time.Second)
 
-	success := svc.setAntigravityModelRateLimits(
-		context.Background(),
-		repo,
-		account,
-		"gemini-3-pro",
-		"[test]",
-		429,
-		resetAt,
-		false,
-	)
+	success := svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{
+		prefix: "[test]", modelName: "gemini-3-pro", statusCode: 429, fallbackWait: time.Until(resetAt),
+	})
 
 	require.True(t, success)
 	require.Len(t, repo.modelRateLimitCalls, 2)
@@ -860,16 +846,9 @@ func TestSetAntigravityModelRateLimits_ImageDoesNotWriteFamilyScope(t *testing.T
 	account := &Account{ID: 789, Platform: PlatformAntigravity}
 	resetAt := time.Now().Add(30 * time.Second)
 
-	success := svc.setAntigravityModelRateLimits(
-		context.Background(),
-		repo,
-		account,
-		"gemini-3.1-flash-image-preview",
-		"[test]",
-		429,
-		resetAt,
-		false,
-	)
+	success := svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{
+		prefix: "[test]", modelName: "gemini-3.1-flash-image-preview", statusCode: 429, fallbackWait: time.Until(resetAt),
+	})
 
 	require.True(t, success)
 	require.Len(t, repo.modelRateLimitCalls, 1)
@@ -893,16 +872,9 @@ func TestSetAntigravityModelRateLimits_DoesNotDoubleMapCustomChain(t *testing.T)
 	canonicalModel := resolveFinalAntigravityModelKey(context.Background(), account, "custom-sonnet")
 	require.Equal(t, "claude-sonnet-4-5", canonicalModel)
 
-	success := svc.setAntigravityModelRateLimits(
-		context.Background(),
-		repo,
-		account,
-		canonicalModel,
-		"[test]",
-		429,
-		resetAt,
-		false,
-	)
+	success := svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{
+		prefix: "[test]", modelName: canonicalModel, statusCode: 429, fallbackWait: time.Until(resetAt),
+	})
 
 	require.True(t, success)
 	require.Len(t, repo.modelRateLimitCalls, 1)

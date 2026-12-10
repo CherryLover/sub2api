@@ -332,7 +332,7 @@ func TestGeminiErrorPolicyIntegration(t *testing.T) {
 					gotFailover = svc.skippedErrorPolicyFailoverError(c, account, statusCode, respBody, "req-test") != nil
 					goto verify
 				case ErrorPolicyMatched:
-					svc.handleGeminiUpstreamError(ctx, account, statusCode, headers, respBody)
+					svc.handleGeminiUpstreamError(ctx, account, "gemini-2.5-pro", statusCode, headers, respBody)
 					handleErrorCalled = true
 					gotFailover = true
 					goto verify
@@ -344,7 +344,7 @@ func TestGeminiErrorPolicyIntegration(t *testing.T) {
 			}
 
 			// ErrorPolicyNone → original logic
-			svc.handleGeminiUpstreamError(ctx, account, statusCode, headers, respBody)
+			svc.handleGeminiUpstreamError(ctx, account, "gemini-2.5-pro", statusCode, headers, respBody)
 			handleErrorCalled = true
 			if svc.shouldFailoverGeminiUpstreamError(statusCode) {
 				gotFailover = true
@@ -467,7 +467,7 @@ func TestGeminiErrorPolicy_NilRateLimitService(t *testing.T) {
 
 	// handleGeminiUpstreamError should not panic with nil rateLimitService
 	require.NotPanics(t, func() {
-		svc.handleGeminiUpstreamError(ctx, account, 500, http.Header{}, []byte(`error`))
+		svc.handleGeminiUpstreamError(ctx, account, "gemini-2.5-pro", 500, http.Header{}, []byte(`error`))
 	})
 }
 
@@ -497,14 +497,15 @@ func TestHandleGeminiUpstreamError_GoogleOneCapacityExhaustedUsesTierCooldown(t 
 	body := []byte(`{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"cloudcode-pa.googleapis.com","metadata":{"model":"gemini-3.1-pro-preview"},"reason":"MODEL_CAPACITY_EXHAUSTED"}],"message":"No capacity available for model gemini-3.1-pro-preview on the server","status":"RESOURCE_EXHAUSTED"}}`)
 
 	before := time.Now()
-	svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, body)
+	svc.handleGeminiUpstreamError(context.Background(), account, "gemini-2.5-pro", http.StatusTooManyRequests, http.Header{}, body)
 	after := time.Now()
 
 	require.Equal(t, 1, repo.rateLimitCalls)
 	require.Equal(t, int64(511), repo.lastRateLimitID)
-	require.WithinDuration(t, before.Add(5*time.Minute), repo.lastRateLimitReset, 2*time.Second)
+	// 上游没给等待时间：默认冷却（5s），不再按 tier 猜分钟级冷却。
+	require.WithinDuration(t, before.Add(defaultRateLimit429CooldownSeconds*time.Second), repo.lastRateLimitReset, 2*time.Second)
 	require.True(t, repo.lastRateLimitReset.After(before))
-	require.True(t, repo.lastRateLimitReset.Before(after.Add(5*time.Minute).Add(2*time.Second)))
+	require.True(t, repo.lastRateLimitReset.Before(after.Add(defaultRateLimit429CooldownSeconds*time.Second).Add(2*time.Second)))
 }
 
 // ---------------------------------------------------------------------------
@@ -593,7 +594,7 @@ func TestHandleGeminiUpstreamError_PoolMode429(t *testing.T) {
 				rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil),
 			}
 
-			svc.handleGeminiUpstreamError(context.Background(), tt.account, http.StatusTooManyRequests, http.Header{}, body)
+			svc.handleGeminiUpstreamError(context.Background(), tt.account, "gemini-2.5-pro", http.StatusTooManyRequests, http.Header{}, body)
 
 			if !tt.expectRateLimited {
 				require.Zero(t, repo.rateLimitCalls, "池模式账号不应被标记账号级限流")
@@ -610,7 +611,7 @@ func TestHandleGeminiUpstreamError_PoolMode429(t *testing.T) {
 // 而不是回退到 PST 午夜。
 func TestHandleGeminiUpstreamError_VertexRetryInfoUsesParsedDelay(t *testing.T) {
 	repo := &rateLimit429AccountRepoStub{}
-	svc := &GeminiMessagesCompatService{accountRepo: repo}
+	svc := &GeminiMessagesCompatService{accountRepo: repo, rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil)}
 
 	account := &Account{
 		ID:       601,
@@ -624,43 +625,17 @@ func TestHandleGeminiUpstreamError_VertexRetryInfoUsesParsedDelay(t *testing.T) 
 	body := []byte(`{"error":{"code":429,"message":"Resource exhausted. Please try again later.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"39s"}]}}`)
 
 	before := time.Now()
-	svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, body)
+	svc.handleGeminiUpstreamError(context.Background(), account, "gemini-2.5-pro", http.StatusTooManyRequests, http.Header{}, body)
 
 	require.Equal(t, 1, repo.rateLimitCalls)
 	require.Equal(t, int64(601), repo.lastRateLimitID)
 	require.WithinDuration(t, before.Add(39*time.Second), repo.lastRateLimitReset, 2*time.Second)
 }
 
-// Vertex（service_account）429 响应不带任何可解析的重置时间时，走短冷却兜底，
-// 不再冷却到 PST 午夜（按量付费没有每日配额，长冷却会导致整组不可用）。
-func TestHandleGeminiUpstreamError_VertexFallbackUsesShortCooldown(t *testing.T) {
+// API Key（AI Studio）无法解析重置时间时用默认冷却（5s），不再猜 PST 午夜。
+func TestHandleGeminiUpstreamError_APIKeyNoResetUsesDefaultCooldown(t *testing.T) {
 	repo := &rateLimit429AccountRepoStub{}
-	svc := &GeminiMessagesCompatService{accountRepo: repo}
-
-	account := &Account{
-		ID:       602,
-		Platform: PlatformGemini,
-		Type:     AccountTypeServiceAccount,
-		Credentials: map[string]any{
-			"project_id": "my-vertex-project",
-		},
-	}
-	body := []byte(`{"error":{"code":429,"message":"Quota exceeded for requests per minute per project.","status":"RESOURCE_EXHAUSTED"}}`)
-
-	before := time.Now()
-	svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, body)
-
-	require.Equal(t, 1, repo.rateLimitCalls)
-	require.Equal(t, int64(602), repo.lastRateLimitID)
-	require.WithinDuration(t, before.Add(geminiVertexFallbackCooldown), repo.lastRateLimitReset, 2*time.Second)
-	// 显式守护：不应被冷却超过 15 分钟（更不应到次日 PST 午夜）
-	require.True(t, repo.lastRateLimitReset.Before(before.Add(15*time.Minute)))
-}
-
-// API Key（AI Studio）无法解析重置时间时仍冷却到 PST 午夜，行为保持不变。
-func TestHandleGeminiUpstreamError_APIKeyFallbackStillPSTMidnight(t *testing.T) {
-	repo := &rateLimit429AccountRepoStub{}
-	svc := &GeminiMessagesCompatService{accountRepo: repo}
+	svc := &GeminiMessagesCompatService{accountRepo: repo, rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil)}
 
 	account := &Account{
 		ID:       603,
@@ -669,12 +644,12 @@ func TestHandleGeminiUpstreamError_APIKeyFallbackStillPSTMidnight(t *testing.T) 
 	}
 	body := []byte(`{"error":{"code":429,"message":"rate limit"}}`)
 
-	svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, body)
+	before := time.Now()
+	svc.handleGeminiUpstreamError(context.Background(), account, "gemini-2.5-pro", http.StatusTooManyRequests, http.Header{}, body)
 
 	require.Equal(t, 1, repo.rateLimitCalls)
 	require.Equal(t, int64(603), repo.lastRateLimitID)
-	expected := time.Unix(*nextGeminiDailyResetUnix(), 0)
-	require.WithinDuration(t, expected, repo.lastRateLimitReset, 5*time.Second)
+	require.WithinDuration(t, before.Add(defaultRateLimit429CooldownSeconds*time.Second), repo.lastRateLimitReset, 2*time.Second)
 }
 
 type geminiErrorPolicyRepo struct {
@@ -688,11 +663,6 @@ type geminiErrorPolicyRepo struct {
 
 func (r *geminiErrorPolicyRepo) SetError(_ context.Context, _ int64, _ string) error {
 	r.setErrorCalls++
-	return nil
-}
-
-func (r *geminiErrorPolicyRepo) SetRateLimited(_ context.Context, _ int64, _ time.Time) error {
-	r.setRateLimitedCalls++
 	return nil
 }
 
@@ -735,10 +705,10 @@ func TestHandleGeminiUpstreamError_ThirdPartyAPIKey429(t *testing.T) {
 			expectWait: 42 * time.Second,
 		},
 		{
-			name:     "official_base_url_keeps_pst_midnight",
-			baseURL:  "https://generativelanguage.googleapis.com/",
-			body:     `{"error":{"code":429,"message":"rate limit"}}`,
-			pstNight: true,
+			name:       "official_base_url_without_reset_uses_default",
+			baseURL:    "https://generativelanguage.googleapis.com/",
+			body:       `{"error":{"code":429,"message":"rate limit"}}`,
+			expectWait: defaultRateLimit429CooldownSeconds * time.Second,
 		},
 	}
 
@@ -757,7 +727,7 @@ func TestHandleGeminiUpstreamError_ThirdPartyAPIKey429(t *testing.T) {
 			}
 
 			before := time.Now()
-			svc.handleGeminiUpstreamError(context.Background(), account, http.StatusTooManyRequests, http.Header{}, []byte(tt.body))
+			svc.handleGeminiUpstreamError(context.Background(), account, "gemini-2.5-pro", http.StatusTooManyRequests, http.Header{}, []byte(tt.body))
 
 			require.Equal(t, 1, repo.rateLimitCalls)
 			require.Equal(t, int64(700), repo.lastRateLimitID)
