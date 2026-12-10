@@ -194,15 +194,28 @@ func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupInde
 }
 
 func (x routingGroupIndex) describe(ctx context.Context, m routingGroupMember) RoutingGroupAccount {
+	cooldown := x.cooldownOf(ctx, m)
+	row := x.baseRow(m, cooldown)
+	x.addReadings(&row, m, cooldown)
+	return row
+}
+
+// cooldownOf is the model cooldown at the selection time: the stored entry,
+// else the scheduler's own model_rate_limited verdict for an in-pool member.
+func (x routingGroupIndex) cooldownOf(ctx context.Context, m routingGroupMember) *routingModelCooldown {
+	if c := routingModelCooldownAt(ctx, m.account, x.model, m.scheduling.Blocks, x.at); c != nil {
+		return c
+	}
+	c, inPool := x.candidates[m.account.ID]
+	return routingCandidateCooldown(c, inPool)
+}
+
+// baseRow is the identity, funnel stage and verdict of a member.
+func (x routingGroupIndex) baseRow(m routingGroupMember, cooldown *routingModelCooldown) RoutingGroupAccount {
 	a := m.account
 	stage := x.stageOf(a.ID)
-	cooldown := routingModelCooldownAt(ctx, a, x.model, m.scheduling.Blocks, x.at)
-	if cooldown == nil {
-		c, inPool := x.candidates[a.ID]
-		cooldown = routingCandidateCooldown(c, inPool)
-	}
 	verdict := x.verdictOf(m, stage, cooldown)
-	row := RoutingGroupAccount{
+	return RoutingGroupAccount{
 		AccountID:    a.ID,
 		AccountName:  a.Name,
 		Platform:     a.Platform,
@@ -212,23 +225,23 @@ func (x routingGroupIndex) describe(ctx context.Context, m routingGroupMember) R
 		Reason:       verdict.reason,
 		ReasonDetail: truncateRoutingText(verdict.detail, routingGroupReasonDetailMaxLen),
 		RecoverAt:    verdict.recoverAt,
-		LoadCurrent:  x.loadCurrent(m),
-		LoadMax:      a.EffectiveLoadFactor(),
 		Attempts:     x.attempts[a.ID],
-
-		Quota5hUsedPct: routingQuotaUsedPct(a, "5h", x.at),
-		Quota7dUsedPct: routingQuotaUsedPct(a, "7d", x.at),
-		CapturedAt:     x.at.UTC(),
 	}
+}
+
+// addReadings fills the selection-time readings: load, quota, cooldown, checks.
+func (x routingGroupIndex) addReadings(row *RoutingGroupAccount, m routingGroupMember, cooldown *routingModelCooldown) {
+	row.LoadCurrent, row.LoadMax = x.loadCurrent(m), m.account.EffectiveLoadFactor()
 	if m.load != nil {
 		row.LoadWaiting = m.load.WaitingCount
 	}
+	row.Quota5hUsedPct = routingQuotaUsedPct(m.account, "5h", x.at)
+	row.Quota7dUsedPct = routingQuotaUsedPct(m.account, "7d", x.at)
 	if cooldown != nil {
-		row.CooldownUntil = &cooldown.until
-		row.CooldownReason = cooldown.reason
+		row.CooldownUntil, row.CooldownReason = &cooldown.until, cooldown.reason
 	}
-	row.Checks = routingAccountChecks(m, row, x.model, cooldown != nil)
-	return row
+	row.CapturedAt = x.at.UTC()
+	row.Checks = routingAccountChecks(m, *row, x.model, cooldown != nil)
 }
 
 func (x routingGroupIndex) stageOf(id int64) string {
