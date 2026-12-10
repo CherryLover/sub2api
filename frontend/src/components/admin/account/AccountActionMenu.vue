@@ -61,6 +61,11 @@
               <Icon name="sync" size="sm" />
               {{ t('admin.accounts.recoverState') }}
             </button>
+            <!-- 模型级冷却：POST /admin/accounts/:id/clear-rate-limit 会清空 extra.model_rate_limits -->
+            <button v-if="hasModelCooldown" data-testid="account-menu-clear-model-cooldown" @click="$emit('clear-model-cooldown', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-amber-600 hover:bg-gray-100 dark:hover:bg-dark-700">
+              <Icon name="clock" size="sm" />
+              {{ t('admin.accounts.modelCooldown.clearAction') }}
+            </button>
             <button v-if="hasQuotaLimit" @click="$emit('reset-quota', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-teal-600 hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="refresh" size="sm" />
               {{ t('admin.accounts.resetQuota') }}
@@ -81,9 +86,10 @@ import { useNowTick } from '@/composables/useNowTick'
 import type { Account } from '@/types'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { isQuotaWindowHistorySupported } from '@/features/quota-window-history/entry'
+import { hasActiveModelCooldown } from '@/utils/modelCooldown'
 
 const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()
-const emit = defineEmits(['close', 'test', 'stats', 'usage', 'quota-windows', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
+const emit = defineEmits(['close', 'test', 'stats', 'usage', 'quota-windows', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'clear-model-cooldown', 'reset-quota', 'set-privacy', 'create-spark-shadow'])
 const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
 const { width: viewportWidth, height: viewportHeight } = useWindowSize()
@@ -118,7 +124,7 @@ const updatePosition = () => {
 watch([menuRef, () => props.anchorRect, viewportWidth, viewportHeight], updatePosition, { flush: 'post' })
 useResizeObserver(menuRef, updatePosition)
 
-// 共享心跳：限流/超载/临时不可调度都是"到期即失效"的状态，菜单打开期间可能正好越过
+// 共享心跳：模型冷却/临时不可调度都是"到期即失效"的状态，菜单打开期间可能正好越过
 // reset 时刻，靠 new Date() 的 computed 不会重算（见 useNowTick 的说明）
 const { now } = useNowTick()
 
@@ -134,23 +140,11 @@ const canDuplicate = computed(() => {
   if (!props.account || props.account.parent_account_id != null) return false
   return ['apikey', 'upstream', 'bedrock', 'service_account'].includes(props.account.type)
 })
-const isRateLimited = computed(() => {
-  const nowMs = now.value
-  if (isStillFuture(props.account?.rate_limit_reset_at, nowMs)) {
-    return true
-  }
-  const modelLimits = (props.account?.extra as Record<string, unknown> | undefined)?.model_rate_limits as
-    | Record<string, { rate_limit_reset_at: string }>
-    | undefined
-  if (modelLimits) {
-    return Object.values(modelLimits).some(info => isStillFuture(info.rate_limit_reset_at, nowMs))
-  }
-  return false
-})
-const isOverloaded = computed(() => isStillFuture(props.account?.overload_until, now.value))
+// 账号级限流 / 过载已移除：可恢复的限流只剩模型级冷却
+const hasModelCooldown = computed(() => hasActiveModelCooldown(props.account, now.value))
 const isTempUnschedulable = computed(() => isStillFuture(props.account?.temp_unschedulable_until, now.value))
 const hasRecoverableState = computed(() => {
-  return props.account?.status === 'error' || Boolean(isRateLimited.value) || Boolean(isOverloaded.value) || Boolean(isTempUnschedulable.value)
+  return props.account?.status === 'error' || hasModelCooldown.value || isTempUnschedulable.value
 })
 const isAntigravityOAuth = computed(() => props.account?.platform === 'antigravity' && props.account?.type === 'oauth')
 const isOpenAIOAuth = computed(() => props.account?.platform === 'openai' && props.account?.type === 'oauth')

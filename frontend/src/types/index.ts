@@ -843,6 +843,28 @@ export interface OllamaCloudUsageSettings {
   debounce_minutes: number
 }
 
+/**
+ * 模型级冷却记录：extra.model_rate_limits[<scope>]。
+ * 新字段（status_code 之后）均可选，兼容旧记录。
+ */
+export interface ModelCooldownRecord {
+  rate_limited_at?: string
+  /** 冷却截止时间 */
+  rate_limit_reset_at?: string
+  reason?: string
+  status_code?: number
+  /** 上游给出的等待秒数；走默认值时为空 */
+  retry_after_seconds?: number | null
+  /** header:retry-after | header:retry-after-ms | header:x-ratelimit-reset-* | body:* | default */
+  retry_after_source?: string
+  message?: string
+}
+
+/** extra.last_cooldown_event：最近一次冷却（过期后仍保留用于展示） */
+export interface LastCooldownEvent extends ModelCooldownRecord {
+  model?: string
+}
+
 export interface Account {
   id: number
   name: string
@@ -858,7 +880,9 @@ export interface Account {
   ollama_cloud_usage?: OllamaCloudUsageState
   // Extra fields including Codex usage, OpenAI compact capability, and model-level rate limits.
   extra?: (CodexUsageSnapshot & OpenAICompactState & {
-    model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
+    // 模型级冷却（唯一的限流粒度）：见 utils/modelCooldown.ts
+    model_rate_limits?: Record<string, ModelCooldownRecord>
+    last_cooldown_event?: LastCooldownEvent
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
@@ -896,8 +920,11 @@ export interface Account {
 
   // Rate limit & scheduling fields
   schedulable: boolean
+  /** @deprecated 账号级限流已移除，后端恒为 null；改读 extra.model_rate_limits */
   rate_limited_at: string | null
+  /** @deprecated 账号级限流已移除，后端恒为 null；改读 extra.model_rate_limits */
   rate_limit_reset_at: string | null
+  /** @deprecated 账号级过载已移除，后端恒为 null；改读 extra.model_rate_limits */
   overload_until: string | null
   temp_unschedulable_until: string | null
   temp_unschedulable_reason: string | null

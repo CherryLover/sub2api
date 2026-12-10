@@ -1,8 +1,10 @@
 import quotaWindowHistory from './accountsQuotaWindowHistory'
+import modelCooldown from './accountsModelCooldown'
 
 export default {
     accounts: {
       quotaWindowHistory,
+      modelCooldown,
       // Account x model availability matrix (/admin/model-availability)
       modelAvailability: {
         title: 'Model Availability',

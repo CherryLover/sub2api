@@ -1,36 +1,22 @@
 <template>
   <div class="flex items-center gap-2">
-    <!-- Rate Limit Display (429) - Two-line layout -->
-    <div v-if="isRateLimited" class="flex flex-col items-center gap-1">
-      <span class="badge text-xs badge-warning">{{ t('admin.accounts.status.rateLimited') }}</span>
-      <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ rateLimitResumeText }}</span>
-    </div>
-
-    <!-- Overload Display (529) - Two-line layout -->
-    <div v-else-if="isOverloaded" class="flex flex-col items-center gap-1">
-      <span class="badge text-xs badge-danger">{{ t('admin.accounts.status.overloaded') }}</span>
-      <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ overloadCountdown }}</span>
-    </div>
-
-    <!-- Main Status Badge (shown when not rate limited/overloaded) -->
-    <template v-else>
-      <div v-if="isTempUnschedulable" class="flex flex-col items-center gap-1">
-        <button
-          type="button"
-          :class="['badge text-xs', statusClass, 'cursor-pointer']"
-          :title="t('admin.accounts.status.viewTempUnschedDetails')"
-          @click="handleTempUnschedClick"
-        >
-          {{ statusText }}
-        </button>
-        <span class="max-w-[180px] text-center text-[11px] leading-4 text-gray-500 dark:text-gray-400">
-          {{ tempUnschedRecoveryText }}
-        </span>
-      </div>
-      <span v-else :class="['badge text-xs', statusClass]">
+    <!-- Main Status Badge：账号级限流 / 过载已移除，限流只按模型展示在下方 -->
+    <div v-if="isTempUnschedulable" class="flex flex-col items-center gap-1">
+      <button
+        type="button"
+        :class="['badge text-xs', statusClass, 'cursor-pointer']"
+        :title="t('admin.accounts.status.viewTempUnschedDetails')"
+        @click="handleTempUnschedClick"
+      >
         {{ statusText }}
+      </button>
+      <span class="max-w-[180px] text-center text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+        {{ tempUnschedRecoveryText }}
       </span>
-    </template>
+    </div>
+    <span v-else :class="['badge text-xs', statusClass]">
+      {{ statusText }}
+    </span>
 
     <!-- Error Info Indicator -->
     <div v-if="hasError && account.error_message" class="group/error relative">
@@ -61,26 +47,7 @@
       </div>
     </div>
 
-    <!-- Rate Limit Indicator (429) -->
-    <div v-if="isRateLimited" class="group relative">
-      <span
-        class="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-      >
-        <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
-        429
-      </span>
-      <!-- Tooltip -->
-      <div
-        class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-56 -translate-x-1/2 whitespace-normal rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
-      >
-        {{ t('admin.accounts.status.rateLimitedUntil', { time: formatDateTime(account.rate_limit_reset_at) }) }}
-        <div
-          class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
-        ></div>
-      </div>
-    </div>
-
-    <!-- Model Status Indicators (普通限流 / 超量请求中) -->
+    <!-- Model Status Indicators：模型级冷却（429 / 502 / 529）/ 积分耗尽 / 走积分中 -->
     <div
       v-if="activeModelStatuses.length > 0"
       :class="[
@@ -137,25 +104,6 @@
       </div>
     </div>
 
-    <!-- Overload Indicator (529) -->
-    <div v-if="isOverloaded" class="group relative">
-      <span
-        class="inline-flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/30 dark:text-red-400"
-      >
-        <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
-        529
-      </span>
-      <!-- Tooltip -->
-      <div
-        class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-56 -translate-x-1/2 whitespace-normal rounded bg-gray-900 px-3 py-2 text-center text-xs leading-relaxed text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-gray-700"
-      >
-        {{ t('admin.accounts.status.overloadedUntil', { time: formatTime(account.overload_until) }) }}
-        <div
-          class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-gray-700"
-        ></div>
-      </div>
-    </div>
-
     <!-- In-process scheduling blocks (not visible from DB fields). Teleported tooltip: multi-line text would be clipped by the table scroller. -->
     <HelpTooltip
       v-if="hiddenBlockLines.length > 0"
@@ -190,12 +138,13 @@ import Icon from '@/components/icons/Icon.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useNowTick } from '@/composables/useNowTick'
 import type { Account, AccountDiagnosis, AccountSchedulingBlock } from '@/types'
-import { formatCountdown, formatDateTime, formatDateTimeToMinute, formatCountdownWithSuffix, formatTime } from '@/utils/format'
+import { formatDateTime, formatDateTimeToMinute } from '@/utils/format'
+import { formatRemaining, listActiveCooldowns, parseMs, readModelCooldowns } from '@/utils/modelCooldown'
 
 const { t } = useI18n()
 
 // 共享心跳：让下面这些"到期即失效"的状态随时间自动重算。
-// 后端不会主动清空 rate_limit_reset_at / overload_until / temp_unschedulable_until，
+// 后端不会主动清空 model_rate_limits[*].rate_limit_reset_at / temp_unschedulable_until，
 // 行数据也不会变（限流账号被调度器跳过，并发/RPM/会话/窗口费用恒为 0，ETag 与行比对
 // 都看不出变化），所以只能由前端自己感知时间流逝，否则徽标渲染后就永远冻住。
 const { now } = useNowTick()
@@ -220,55 +169,37 @@ const emit = defineEmits<{
   (e: 'show-temp-unsched', account: Account): void
 }>()
 
-// Computed: is rate limited (429)
-const isRateLimited = computed(() => isStillFuture(props.account.rate_limit_reset_at, now.value))
-
 type AccountModelStatusItem = {
   kind: 'rate_limit' | 'credits_exhausted' | 'credits_active'
   model: string
   reset_at: string
-  /** 随心跳刷新的倒计时文案（模板里不能直接调 formatCountdown，否则不会随时间更新） */
-  countdown: string | null
+  /** 随心跳刷新的倒计时文案（秒级精度：冷却常只有 5s） */
+  countdown: string
 }
 
 // 无模型限流时返回同一个常量数组：computed 值引用不变 → 不会每次心跳都触发无谓的重渲染
 const NO_MODEL_STATUSES: AccountModelStatusItem[] = []
 
-// Computed: active model statuses (普通模型限流 + 积分耗尽 + 走积分中)
+// Computed: active model statuses (模型冷却 + 积分耗尽 + 走积分中)，按到期时间升序
 const activeModelStatuses = computed<AccountModelStatusItem[]>(() => {
-  const extra = props.account.extra as Record<string, unknown> | undefined
-  const modelLimits = extra?.model_rate_limits as
-    | Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
-    | undefined
   const nowMs = now.value
+  const active = listActiveCooldowns(props.account, nowMs)
+  if (active.length === 0) return NO_MODEL_STATUSES
 
-  if (!modelLimits) return NO_MODEL_STATUSES
-
-  const items: AccountModelStatusItem[] = []
-
-  // 检查 AICredits key 是否生效（积分是否耗尽）
-  const aiCreditsEntry = modelLimits['AICredits']
-  const hasActiveAICredits = !!aiCreditsEntry && isStillFuture(aiCreditsEntry.rate_limit_reset_at, nowMs)
-  const allowOverages = !!(extra?.allow_overages)
-
-  for (const [model, info] of Object.entries(modelLimits)) {
-    if (!isStillFuture(info.rate_limit_reset_at, nowMs)) continue
-
-    const countdown = formatCountdown(info.rate_limit_reset_at, nowMs)
-
-    if (model === 'AICredits') {
-      // AICredits key → 积分已用尽
-      items.push({ kind: 'credits_exhausted', model, reset_at: info.rate_limit_reset_at, countdown })
-    } else if (allowOverages && !hasActiveAICredits) {
-      // 普通模型限流 + overages 启用 + 积分可用 → 正在走积分
-      items.push({ kind: 'credits_active', model, reset_at: info.rate_limit_reset_at, countdown })
-    } else {
-      // 普通模型限流
-      items.push({ kind: 'rate_limit', model, reset_at: info.rate_limit_reset_at, countdown })
-    }
+  // AICredits key 生效 = 积分耗尽；否则 overages 开启时普通模型冷却走积分
+  const creditsExhausted = parseMs(readModelCooldowns(props.account).AICredits?.rate_limit_reset_at) > nowMs
+  const allowOverages = !!props.account.extra?.allow_overages
+  const kindOf = (model: string): AccountModelStatusItem['kind'] => {
+    if (model === 'AICredits') return 'credits_exhausted'
+    return allowOverages && !creditsExhausted ? 'credits_active' : 'rate_limit'
   }
 
-  return items.length > 0 ? items : NO_MODEL_STATUSES
+  return active.map(({ model, untilMs, record }) => ({
+    kind: kindOf(model),
+    model,
+    reset_at: record.rate_limit_reset_at ?? '',
+    countdown: formatRemaining(untilMs - nowMs)
+  }))
 })
 
 const formatScopeName = (scope: string): string => {
@@ -316,9 +247,6 @@ const formatScopeName = (scope: string): string => {
   return aliases[scope] || scope
 }
 
-// Computed: is overloaded (529)
-const isOverloaded = computed(() => isStillFuture(props.account.overload_until, now.value))
-
 // Computed: is temp unschedulable
 const isTempUnschedulable = computed(() =>
   isStillFuture(props.account.temp_unschedulable_until, now.value)
@@ -338,21 +266,6 @@ const isQuotaExceeded = computed(() => {
     exceeded(props.account.quota_weekly_used, props.account.quota_weekly_limit) ||
     exceeded(props.account.quota_monthly_used, props.account.quota_monthly_limit)
   )
-})
-
-// Computed: countdown text for rate limit (429)
-const rateLimitCountdown = computed(() => {
-  return formatCountdown(props.account.rate_limit_reset_at, now.value)
-})
-
-const rateLimitResumeText = computed(() => {
-  if (!rateLimitCountdown.value) return ''
-  return t('admin.accounts.status.rateLimitedAutoResume', { time: rateLimitCountdown.value })
-})
-
-// Computed: countdown text for overload (529)
-const overloadCountdown = computed(() => {
-  return formatCountdownWithSuffix(props.account.overload_until, now.value)
 })
 
 const tempUnschedRecoveryText = computed(() => {
