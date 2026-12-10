@@ -36,11 +36,14 @@
         v-if="rows.length > 0 || partial"
         :rows="rows"
         :model="diagnosis.model"
+        :attempts="attempts"
+        :now="now"
+        :waiting="waiting"
         :partial="partial"
         :from-candidates="!pending && !partial && !hasGroupAccounts(diagnosis)"
       />
 
-      <RoutingAttemptsTimeline v-if="attempts.length > 0" :attempts="attempts" :status-code="status" />
+      <RoutingAttemptsTable v-if="attempts.length > 0" :attempts="attempts" :status-code="status" :now="now" />
 
       <!-- 怎么修 -->
       <div
@@ -61,10 +64,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useNow } from '@vueuse/core'
 import type { RoutingDiagnosis } from '@/types'
 import { diagnosisAttempts, diagnosisFixHint, formatRecoverTime } from '@/utils/routingLabels'
-import { diagnosisSummary, groupAccountRows, hasGroupAccounts, isPartialSnapshot } from '@/utils/errorDiagnosis'
-import RoutingAttemptsTimeline from './RoutingAttemptsTimeline.vue'
+import { diagnosisSummary, gatewayWaiting, groupAccountRows, hasGroupAccounts, isPartialSnapshot } from '@/utils/errorDiagnosis'
+import RoutingAttemptsTable from './RoutingAttemptsTable.vue'
 import RoutingGroupAccountsTable from './RoutingGroupAccountsTable.vue'
 
 interface Props {
@@ -81,6 +85,10 @@ const rows = computed(() => groupAccountRows(props.diagnosis))
 const partial = computed(() => isPartialSnapshot(props.diagnosis))
 const attempts = computed(() => diagnosisAttempts(props.diagnosis))
 const counts = computed(() => diagnosisSummary(props.diagnosis, rows.value))
+const waiting = computed(() => gatewayWaiting(props.diagnosis, rows.value))
+// 两张表共用一个秒级时钟：冷却倒计时实时走
+const clock = useNow({ interval: 1000 })
+const now = computed(() => clock.value.getTime())
 const status = computed(() => props.statusCode || 503)
 const groupLabel = computed(() => props.diagnosis?.group_name || (props.diagnosis?.group_id ? `#${props.diagnosis.group_id}` : ''))
 

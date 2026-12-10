@@ -10,11 +10,13 @@
 import type { OpsErrorLog } from '@/api/admin/ops'
 import type {
   ErrorAttributionCategory,
+  RoutingAccountChecks,
   RoutingAccountStage,
   RoutingAttempt,
   RoutingCandidate,
   RoutingDiagnosis,
   RoutingErrorKind,
+  RoutingGate,
   RoutingGroupAccount
 } from '@/types'
 import { diagnosisAttempts, diagnosisCandidates } from './routingLabels'
@@ -312,6 +314,18 @@ export interface GroupAccountRow {
   loadCurrent: number
   loadMax: number
   attempts: number[]
+  // ---- 模型级冷却（MSC）新增：历史记录缺省为 null / 空 ----
+  status: string
+  schedulable: boolean | null
+  /** 后端选号当刻的逐项检查（group_accounts[].checks） */
+  checks: RoutingAccountChecks | null
+  /** 旧候选池的关卡结果（candidates[].checks），checks 缺省时用来推断 */
+  gates: Partial<Record<RoutingGate, boolean>>
+  quota5hPct: number | null
+  quota7dPct: number | null
+  loadWaiting: number | null
+  cooldownUntil: string | null
+  cooldownReason: string
 }
 
 function attemptNumbersByAccount(diag: RoutingDiagnosis | null | undefined): Map<number, number[]> {
@@ -340,7 +354,16 @@ function fromGroupAccount(a: RoutingGroupAccount, attempts: Map<number, number[]
     recoverAt: a.recover_at || null,
     loadCurrent: a.load_current ?? 0,
     loadMax: a.load_max ?? 0,
-    attempts: own.length > 0 ? own : attempts.get(a.account_id) ?? []
+    attempts: own.length > 0 ? own : attempts.get(a.account_id) ?? [],
+    status: a.status || '',
+    schedulable: a.schedulable ?? null,
+    checks: a.checks ?? null,
+    gates: {},
+    quota5hPct: a.quota_5h_used_pct ?? null,
+    quota7dPct: a.quota_7d_used_pct ?? null,
+    loadWaiting: a.load_waiting ?? null,
+    cooldownUntil: a.cooldown_until || null,
+    cooldownReason: a.cooldown_reason || ''
   }
 }
 
@@ -356,7 +379,16 @@ function fromCandidate(c: RoutingCandidate, attempts: Map<number, number[]>): Gr
     recoverAt: c.recover_at || null,
     loadCurrent: c.load_current ?? 0,
     loadMax: c.load_max ?? 0,
-    attempts: tried
+    attempts: tried,
+    status: '',
+    schedulable: null,
+    checks: null,
+    gates: c.checks ?? {},
+    quota5hPct: null,
+    quota7dPct: null,
+    loadWaiting: null,
+    cooldownUntil: null,
+    cooldownReason: ''
   }
 }
 
@@ -406,6 +438,13 @@ export function diagnosisSummary(diag: RoutingDiagnosis | null | undefined, rows
     eligible: count(['eligible', 'tried', 'chosen']),
     tried: count(['tried', 'chosen'])
   }
+}
+
+/** 网关排队总数：后端 summary.waiting 优先，缺省累加明细；都没有（旧数据）为 null */
+export function gatewayWaiting(diag: RoutingDiagnosis | null | undefined, rows: GroupAccountRow[]): number | null {
+  if (typeof diag?.summary?.waiting === 'number') return diag.summary.waiting
+  const known = rows.filter((r) => r.loadWaiting !== null)
+  return known.length > 0 ? known.reduce((sum, r) => sum + (r.loadWaiting ?? 0), 0) : null
 }
 
 const MINUTE_MS = 60_000
