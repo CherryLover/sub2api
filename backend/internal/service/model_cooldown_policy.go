@@ -16,10 +16,12 @@ import (
 //
 //	类别        判定                                      冷却时长          同账号重试
 //	────────    ──────────────────────────────────────    ──────────────    ─────────────────
-//	过载        529，或响应体带过载信号                   默认冷却（5s）     允许（恢复 #86 前）
-//	            （server_is_overloaded / slow_down /
-//	            overloaded_error / "servers are overloaded"）
-//	429 等      其余节流（429、带等待时间的普通 5xx）     上游等待，否则默认  上游给了等待 → 换号
+//	429         状态码 429 且无过载信号                   上游等待，否则默认  上游给了等待 → 换号
+//	其余        529 / 过载信号（server_is_overloaded /    默认冷却（5s）     允许（恢复 #86 前）
+//	            slow_down / overloaded_error ...）、
+//	            带等待时间的普通 5xx
+//
+// 只有 429 采用上游等待：5xx 的 retry-after 在线上不可信（过载常给 ≈300s 却秒级恢复）。
 //
 // 过载时上游给的等待时间照样解析、照样落库（retry_after_seconds），只是不采用
 // （retry_after_applied=false），供前端展示。
@@ -40,10 +42,16 @@ func IsUpstreamOverloaded(statusCode int, body []byte) bool {
 	return statusCode == 529 || isUpstreamOverloadedSignal(body)
 }
 
+// UpstreamHonorsRetryAfter 报告这类失败是否采用上游等待作为冷却时长：只有 429（且无过载信号）。
+// 其余（过载、普通 5xx）上游等待只记录不采用，冷却用默认值。
+func UpstreamHonorsRetryAfter(statusCode int, body []byte) bool {
+	return statusCode == http.StatusTooManyRequests && !IsUpstreamOverloaded(statusCode, body)
+}
+
 // UpstreamRequiresAccountSwitch 报告这次失败是否禁止同账号原地重试：
-// 上游给了等待时间、且不是过载（过载的等待只记录不采用，照旧允许同账号重试）。
+// 429 且上游给了等待时间（其余失败的等待只记录不采用，照旧允许同账号重试）。
 func UpstreamRequiresAccountSwitch(statusCode int, headers http.Header, body []byte) bool {
-	return !IsUpstreamOverloaded(statusCode, body) && UpstreamGaveRetryAfter(statusCode, headers, body)
+	return UpstreamHonorsRetryAfter(statusCode, body) && UpstreamGaveRetryAfter(statusCode, headers, body)
 }
 
 // withTiming 填写冷却的时长字段，是所有冷却写入方共用的唯一时长决策点。

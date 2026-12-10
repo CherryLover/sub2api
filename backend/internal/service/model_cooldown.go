@@ -203,7 +203,7 @@ func keptModelCooldown(account *Account, attempted ModelCooldown, until time.Tim
 	return kept
 }
 
-// buildModelCooldown 解析上游等待：429 类采用它，过载只记录不采用；不采用 / 解析不到时用默认冷却。
+// buildModelCooldown 解析上游等待：只有 429 采用它，其余只记录不采用；不采用 / 解析不到时用默认冷却。
 func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Account, scope string, t UpstreamThrottle, now time.Time) (ModelCooldown, bool) {
 	cooldown := ModelCooldown{
 		Scope:      scope,
@@ -213,7 +213,7 @@ func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Acco
 	}
 	in := retryAfterInput{statusCode: t.StatusCode, headers: t.Headers, payloads: retryAfterPayloads(t.Body), now: now, noGeminiDailyQuota: t.ThirdPartyGemini}
 	wait, source, parsed := parseUpstreamRetryAfter(in)
-	apply := parsed && !IsUpstreamOverloaded(t.StatusCode, t.Body)
+	apply := parsed && UpstreamHonorsRetryAfter(t.StatusCode, t.Body)
 	var fallback time.Duration
 	if !apply {
 		var enabled bool

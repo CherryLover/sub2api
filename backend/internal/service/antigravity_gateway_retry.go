@@ -1288,11 +1288,11 @@ func (s *AntigravityGatewayService) writeAntigravityCooldown(ctx context.Context
 	}
 	now := time.Now()
 	wait, source, parsed := ParseUpstreamRetryAfter(w.statusCode, w.headers, w.body, now)
-	// 过载（529 / overloaded 信号）：上游等待只记录不采用，冷却用共享的默认冷却。
-	overloaded := IsUpstreamOverloaded(w.statusCode, w.body)
-	apply := parsed && !overloaded
+	// 只有 429 采用上游等待；过载（529 / overloaded 信号）冷却用共享的默认冷却，
+	// 其余（如 503 容量耗尽）用调用方给的兜底时长。
+	apply := parsed && UpstreamHonorsRetryAfter(w.statusCode, w.body)
 	fallback := w.fallbackWait
-	if overloaded {
+	if IsUpstreamOverloaded(w.statusCode, w.body) {
 		fallback = s.overloadCooldown(ctx, account)
 	}
 	if fallback <= 0 {

@@ -374,7 +374,7 @@ func newOpenAIUpstreamFailoverError(
 		Overloaded:             requestScopedCapacity,
 	}
 	// 过载（请求级降载）：同账号有界重试，间隔取上游 retry-after（封顶 8s）——与 #86 之前一致。
-	// 其余失败上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，也不当作请求级瞬时故障。
+	// 429 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，也不当作请求级瞬时故障。
 	if requestScopedCapacity {
 		failoverErr.SameAccountRetryDelay = openAIRequestScopedRetryDelay(responseHeaders, responseBody)
 	} else if UpstreamRequiresAccountSwitch(statusCode, responseHeaders, responseBody) {

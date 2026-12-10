@@ -108,6 +108,31 @@ func TestModelCooldown_529AndOverloaded5xxAreModelScoped(t *testing.T) {
 	}
 }
 
+// 普通 503 带 Retry-After（无过载信号）：与过载同策略——默认冷却 5s，上游 120 只记录不采用。
+func TestModelCooldown_Plain5xxRetryAfterUsesDefault(t *testing.T) {
+	svc, repo := newModelCooldownTestService()
+	account := &Account{ID: 38, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	headers := http.Header{}
+	headers.Set("Retry-After", "120")
+
+	before := time.Now()
+	svc.HandleUpstreamError(context.Background(), account, http.StatusServiceUnavailable, headers, []byte(`{"error":{"message":"service unavailable"}}`), "gpt-5.5")
+
+	require.Len(t, repo.cooldowns, 1)
+	got := repo.cooldowns[0]
+	require.Equal(t, "upstream_503", got.Reason)
+	require.Equal(t, defaultRateLimit429CooldownSeconds, got.CooldownSeconds)
+	require.WithinDuration(t, before.Add(defaultRateLimit429CooldownSeconds*time.Second), got.Until, 2*time.Second)
+	require.Equal(t, 120, *got.RetryAfterSeconds)
+	require.Equal(t, RetryAfterSourceHeaderRetryAfter, got.RetryAfterSource)
+	require.False(t, got.RetryAfterApplied)
+
+	failoverErr := &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable, ResponseHeaders: headers, RetryableOnSameAccount: true}
+	require.True(t, failoverErr.AllowsSameAccountRetry())
+	require.False(t, UpstreamRequiresAccountSwitch(http.StatusServiceUnavailable, headers, nil))
+	require.True(t, UpstreamRequiresAccountSwitch(http.StatusTooManyRequests, headers, nil))
+}
+
 func TestModelCooldown_Plain5xxIsNotACooldown(t *testing.T) {
 	svc, repo := newModelCooldownTestService()
 	account := &Account{ID: 31, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
@@ -328,7 +353,7 @@ func TestUpstreamFailoverError_AllowsSameAccountRetry(t *testing.T) {
 		RetryableOnSameAccount: true,
 		ResponseHeaders:        http.Header{"Retry-After": []string{"30"}},
 	}
-	require.False(t, plain5xxWithWait.AllowsSameAccountRetry(), "non-overloaded 5xx with upstream wait → switch account")
+	require.True(t, plain5xxWithWait.AllowsSameAccountRetry(), "only 429 honors the upstream wait; plain 5xx retries as before #86")
 
 	withoutWait := &UpstreamFailoverError{StatusCode: http.StatusBadGateway, RetryableOnSameAccount: true}
 	require.True(t, withoutWait.AllowsSameAccountRetry())

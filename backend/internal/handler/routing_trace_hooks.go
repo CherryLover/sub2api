@@ -112,11 +112,11 @@ func routingAttemptFailure(err error) service.RoutingAttemptFailure {
 		Headers:    service.CaptureUpstreamHeaders(failoverErr.ResponseHeaders),
 	}
 	// 上游给了等待时间就记下来（上游建议值）；真正写入的模型冷却（若有）由 FailAttempt 用
-	// RateLimitService 记在轨迹上的 note 覆盖。过载的等待只记录不采用，不推算冷却截止时间。
+	// RateLimitService 记在轨迹上的 note 覆盖。非 429 的等待只记录不采用，不推算冷却截止时间。
 	now := time.Now()
 	if wait, source, ok := service.ParseUpstreamRetryAfter(status, failoverErr.ResponseHeaders, failoverErr.ResponseBody, now); ok {
 		seconds := service.RetryAfterWholeSeconds(wait)
-		applied := !service.IsUpstreamOverloaded(status, failoverErr.ResponseBody)
+		applied := service.UpstreamHonorsRetryAfter(status, failoverErr.ResponseBody)
 		failure.RetryAfterSeconds = &seconds
 		failure.RetryAfterSource = source
 		failure.RetryAfterApplied = &applied
