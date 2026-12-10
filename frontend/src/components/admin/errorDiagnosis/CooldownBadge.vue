@@ -1,5 +1,5 @@
 <template>
-  <!-- 模型冷却：秒级倒计时 + 原因 / 等待来源 / 模型；两张表共用 -->
+  <!-- 模型冷却：秒级倒计时 + 模型 · 上游错误 · 上游建议 vs 实际冷却 · 来源；两张表共用 -->
   <div data-test="cooldown" class="space-y-0.5" :title="untilTitle">
     <span
       v-if="left !== null"
@@ -18,16 +18,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { ModelCooldownRecord } from '@/types'
 import { formatRecoverTime } from '@/utils/routingLabels'
 import { formatRemaining, remainingMs } from '@/utils/cooldownTime'
-import { cooldownReasonLabel, waitSourceLabel } from '@/utils/errorDiagnosisChecks'
+import { cooldownSummary } from '@/utils/cooldownText'
+import { waitSourceLabel } from '@/utils/errorDiagnosisChecks'
 
 const props = defineProps<{
   until: string | null
   now: number
-  reason?: string
-  source?: string
-  retryAfterSeconds?: number | null
+  /** 冷却记录：上游错误 / 上游建议 / 是否采用 / 实际冷却 */
+  record?: ModelCooldownRecord
   model?: string
 }>()
 const { t } = useI18n()
@@ -36,11 +37,7 @@ const left = computed(() => remainingMs(props.until, props.now))
 const untilTitle = computed(() => (props.until ? formatRecoverTime(props.until) : ''))
 
 const details = computed(() => {
-  const wait = typeof props.retryAfterSeconds === 'number'
-    ? t('admin.ops.errorDiagnosis.cooldown.wait', { n: props.retryAfterSeconds })
-    : ''
-  return [props.model, cooldownReasonLabel(t, props.reason), wait, waitSourceLabel(t, props.source)]
-    .filter(Boolean)
-    .join(' · ')
+  const source = waitSourceLabel(t, props.record?.retry_after_source)
+  return [props.model, cooldownSummary(t, props.record), source].filter(Boolean).join(' · ')
 })
 </script>

@@ -69,8 +69,7 @@
                 v-if="v.cooldown.until"
                 :until="v.cooldown.until"
                 :now="now"
-                :reason="v.cooldown.reason"
-                :source="v.cooldown.source"
+                :record="v.cooldown.record"
               />
               <CheckMark
                 v-else
