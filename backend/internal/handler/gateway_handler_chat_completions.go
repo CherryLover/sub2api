@@ -304,6 +304,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		} else {
 			result, err = h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, parsedReq)
 		}
+		recordModelCooldownAttempt(c, account.ID, err)
 
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()

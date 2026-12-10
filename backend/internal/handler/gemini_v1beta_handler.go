@@ -681,6 +681,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		} else {
 			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
 		}
+		recordModelCooldownAttempt(c, account.ID, err)
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}

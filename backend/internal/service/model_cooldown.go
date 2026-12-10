@@ -143,7 +143,10 @@ func (s *RateLimitService) ApplyModelCooldown(ctx context.Context, account *Acco
 // 请求装了延迟箱（同账号重试中）且不是 429 时，只存进箱子，换号 / 放弃时才落库。
 func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, account *Account, cooldown ModelCooldown, now time.Time) ModelCooldown {
 	if deferModelCooldown(ctx, repo, account, cooldown, now) {
-		recordRoutingModelCooldown(ctx, account, cooldown)
+		// 冷却尚未生效：轨迹只记上游建议（retry_after_*），截止时间等落库时再补记。
+		if trace := RoutingTraceFromContext(ctx); trace != nil {
+			trace.noteDeferredModelCooldown(account.ID, cooldown)
+		}
 		return cooldown
 	}
 	keptUntil := persistAccountModelCooldown(ctx, repo, account, cooldown)

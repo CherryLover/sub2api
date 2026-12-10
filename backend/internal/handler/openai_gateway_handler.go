@@ -704,6 +704,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return h.gatewayService.Forward(service.BindModelCooldownRequestModel(c.Request.Context(), c, forwardModel), c, account, attemptBody)
 		}()
 		endRoutingAttempt(c, routingTrace, err)
+		recordModelCooldownAttempt(c, account.ID, err)
 		cyberBlockKeyHTTP := ""
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockKeyHTTP = service.CyberSessionBlockKey(apiKey.ID, c, sessionHashBody)
@@ -1390,6 +1391,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return h.gatewayService.ForwardAsAnthropic(service.BindModelCooldownRequestModel(c.Request.Context(), c, currentRoutingModel), c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
 		endRoutingAttempt(c, routingTrace, err)
+		recordModelCooldownAttempt(c, account.ID, err)
 		cyberBlockKeyMsg := ""
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockKeyMsg = service.CyberSessionBlockKey(apiKey.ID, c, body)

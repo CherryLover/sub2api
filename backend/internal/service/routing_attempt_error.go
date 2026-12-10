@@ -43,6 +43,8 @@ type RoutingAttemptFailure struct {
 type routingCooldownNote struct {
 	accountID int64
 	cooldown  ModelCooldown
+	// deferred：冷却进了延迟箱、尚未生效——只记上游建议，不记截止时间 / 时长。
+	deferred bool
 }
 
 // Model returns the request model the trace was started with ("" for nil).
@@ -64,6 +66,41 @@ func (t *RoutingTrace) NoteModelCooldown(accountID int64, cooldown ModelCooldown
 	t.mu.Unlock()
 }
 
+// noteDeferredModelCooldown records a cooldown that is deferred (not yet
+// written): the attempt keeps the upstream suggestion only. If the deferral
+// is later flushed, NoteFlushedModelCooldown fills in the effective cooldown.
+func (t *RoutingTrace) noteDeferredModelCooldown(accountID int64, cooldown ModelCooldown) {
+	if t == nil || accountID <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.cooldownNote = &routingCooldownNote{accountID: accountID, cooldown: cooldown, deferred: true}
+	t.mu.Unlock()
+}
+
+// NoteFlushedModelCooldown attaches a deferred cooldown that was finally
+// written to the most recent failed attempt on that account.
+func (t *RoutingTrace) NoteFlushedModelCooldown(accountID int64, cooldown ModelCooldown) {
+	if t == nil || accountID <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.attempts) - 1; i >= 0; i-- {
+		a := &t.attempts[i]
+		if a.AccountID != accountID || a.ErrorKind == "" {
+			continue
+		}
+		until := cooldown.Until
+		applied := cooldown.RetryAfterApplied
+		a.CooldownModel = cooldown.Scope
+		a.CooldownUntil = &until
+		a.CooldownSeconds = cooldown.CooldownSeconds
+		a.RetryAfterApplied = &applied
+		return
+	}
+}
+
 // FailAttempt closes the current attempt as failed, keeping the error kind,
 // the (truncated) upstream message, the parsed upstream wait, the captured
 // headers and the model cooldown written for it on the recorded attempt.
@@ -80,13 +117,16 @@ func (t *RoutingTrace) FailAttempt(f RoutingAttemptFailure) {
 	note := t.cooldownNote
 	t.cooldownNote = nil
 	if note != nil && note.accountID == accountID {
-		until := note.cooldown.Until
 		applied := note.cooldown.RetryAfterApplied
-		f.CooldownUntil = &until
-		f.CooldownSeconds = note.cooldown.CooldownSeconds
 		f.RetryAfterSeconds = note.cooldown.RetryAfterSeconds
 		f.RetryAfterSource = note.cooldown.RetryAfterSource
 		f.RetryAfterApplied = &applied
+		f.CooldownUntil, f.CooldownSeconds = nil, 0
+		if !note.deferred {
+			until := note.cooldown.Until
+			f.CooldownUntil = &until
+			f.CooldownSeconds = note.cooldown.CooldownSeconds
+		}
 	}
 	t.endAttemptLocked(f.StatusCode, true, f.CooldownUntil)
 	last := &t.attempts[len(t.attempts)-1]
@@ -98,7 +138,7 @@ func (t *RoutingTrace) FailAttempt(f RoutingAttemptFailure) {
 	last.CooldownSeconds = f.CooldownSeconds
 	last.CooldownUntil = f.CooldownUntil
 	last.UpstreamHeaders = f.Headers
-	if note != nil && note.accountID == accountID {
+	if note != nil && note.accountID == accountID && !note.deferred {
 		last.CooldownModel = note.cooldown.Scope
 	}
 }
