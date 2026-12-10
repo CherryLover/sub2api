@@ -149,9 +149,15 @@ function toEvent(model: string, record: ModelCooldownRecord | null | undefined, 
   return { model, record: record ?? {}, atMs: parseMs(record?.rate_limited_at), untilMs, active: untilMs > nowMs }
 }
 
-/** 同一模型多处出现：取发生时间更晚的；时间相同保留先到者 */
-const newer = (a: ThrottleEvent | undefined, b: ThrottleEvent): ThrottleEvent =>
-  a && !(b.atMs > a.atMs) ? a : b
+/**
+ * 同一模型多处出现：冷却中的压过已过期的（旧冷却表可能没有发生时间）；
+ * 同为冷却中或同为过期时取发生时间更晚的；再相同保留先到者。
+ */
+const newer = (a: ThrottleEvent | undefined, b: ThrottleEvent): ThrottleEvent => {
+  if (!a) return b
+  if (a.active !== b.active) return a.active ? a : b
+  return b.atMs > a.atMs ? b : a
+}
 
 const isRecent = (event: ThrottleEvent, nowMs: number) => event.active || nowMs - event.atMs <= THROTTLE_RECENT_MS
 

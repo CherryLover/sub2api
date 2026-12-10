@@ -112,6 +112,26 @@ describe('modelCooldown', () => {
     expect(listThrottleEvents(null, NOW)).toEqual([])
   })
 
+  it('prefers an active cooldown over an expired record for the same model', () => {
+    const account = acc({
+      model_throttle_last: {
+        'gpt-5': { status_code: 502, rate_limited_at: at(-600), rate_limit_reset_at: at(-595) },
+        'gpt-4o': { status_code: 429, rate_limited_at: at(-5), rate_limit_reset_at: at(25) }
+      },
+      model_rate_limits: {
+        // 旧冷却表无发生时间，但仍在冷却：必须胜过已过期的 throttle_last
+        'gpt-5': { reason: 'upstream_429', rate_limit_reset_at: at(60) },
+        // 更晚但已过期：不能盖掉冷却中的记录
+        'gpt-4o': { status_code: 429, rate_limited_at: at(-1), rate_limit_reset_at: at(-0.5) }
+      }
+    })
+    const byModel = Object.fromEntries(listThrottleEvents(account, NOW).map((e) => [e.model, e]))
+    expect(byModel['gpt-5'].active).toBe(true)
+    expect(byModel['gpt-5'].record.reason).toBe('upstream_429')
+    expect(byModel['gpt-4o'].active).toBe(true)
+    expect(byModel['gpt-4o'].record.rate_limited_at).toBe(at(-5))
+  })
+
   it('fingerprint changes when cooldown state changes', () => {
     const a = acc({ model_rate_limits: { 'gpt-5': { rate_limit_reset_at: at(5) } } })
     const b = acc({ model_rate_limits: { 'gpt-5': { rate_limit_reset_at: at(10) } } })
