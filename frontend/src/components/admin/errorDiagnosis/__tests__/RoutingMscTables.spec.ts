@@ -71,9 +71,10 @@ describe('表一 · 分组账号逐项检查', () => {
     const cooldown = () => wrapper.findAll('[data-test="routing-account-row"]').map((r) => r.find('[data-test="col-cooldown"]'))
 
     expect(cooldown()[0].get('[data-test="cooldown-countdown"]').text()).toBe('剩 4m 05s')
-    expect(cooldown()[0].get('[data-test="cooldown-detail"]').text()).toBe('上游 502 过载 · 响应头 retry-after')
+    // 旧数据没有 retry_after_applied：沿用旧语义，视为按上游冷却
+    expect(cooldown()[0].get('[data-test="cooldown-detail"]').text()).toBe('上游 502 过载 · 按上游 245s 冷却 · 响应头 retry-after')
     expect(cooldown()[1].get('[data-test="cooldown-countdown"]').text()).toBe('剩 5s')
-    expect(cooldown()[1].get('[data-test="cooldown-detail"]').text()).toBe('上游 429 · 上游未给等待时间，按默认冷却')
+    expect(cooldown()[1].get('[data-test="cooldown-detail"]').text()).toBe('上游 429 限流 · 默认冷却')
 
     vi.advanceTimersByTime(1000)
     await nextTick()
@@ -108,18 +109,38 @@ describe('表二 · 尝试路径', () => {
     expect(items).toHaveLength(2)
 
     expect(items[0].get('[data-test="attempt-status"]').text()).toBe('上游 429')
-    expect(items[0].get('[data-test="attempt-wait-source"]').text()).toBe('上游未给等待时间，按默认冷却')
+    expect(items[0].get('[data-test="attempt-wait-text"]').text()).toBe('默认冷却')
+    expect(items[0].find('[data-test="attempt-wait-source"]').exists()).toBe(false)
     expect(items[0].get('[data-test="attempt-next"]').text()).toBe('→ 换下一个')
     expect(items[0].find('[data-test="attempt-headers-toggle"]').exists()).toBe(false)
 
     expect(items[1].get('[data-test="attempt-kind"]').text()).toBe('上游错误')
     expect(items[1].get('[data-test="attempt-message"]').text()).toBe('server_is_overloaded')
-    expect(items[1].get('[data-test="attempt-wait"]').text()).toContain('245s')
+    expect(items[1].get('[data-test="attempt-wait-text"]').text()).toBe('按上游 245s 冷却')
     expect(items[1].get('[data-test="attempt-wait-source"]').text()).toBe('响应头 retry-after')
     expect(items[1].get('[data-test="attempt-cooldown"]').text()).toContain('剩 4m 05s')
-    expect(items[1].get('[data-test="attempt-cooldown"]').text()).toContain('gpt-5.5')
+    // 冷却列带上游错误与建议 vs 实际：尝试记录无 reason，普通 502 不叫过载
+    expect(items[1].get('[data-test="attempt-cooldown"] [data-test="cooldown-detail"]').text()).toBe(
+      'gpt-5.5 · 上游 502 · 按上游 245s 冷却 · 响应头 retry-after'
+    )
+    expect(items[0].get('[data-test="attempt-cooldown"] [data-test="cooldown-detail"]').text()).toBe(
+      'gpt-5.5 · 上游 429 限流 · 默认冷却'
+    )
     expect(items[1].get('[data-test="attempt-next"]').text()).toBe('→ 放弃')
     expect(wrapper.get('[data-test="routing-attempt-final"]').text()).toContain('最终结局 · 返回客户端 502')
+  })
+
+  it('separates the upstream suggestion from the applied cooldown for overloads', () => {
+    const attempts = mscDiagnosisFixture.attempts!.map((a) =>
+      a.attempt === 2 ? { ...a, retry_after_applied: false, cooldown_seconds: 5 } : a
+    )
+    const wrapper = mountPanel({ ...mscDiagnosisFixture, attempts })
+    const attempt = wrapper.findAll('[data-test="routing-attempt-row"]')[1]
+    expect(attempt.get('[data-test="attempt-wait-text"]').text()).toBe('上游建议 245s（未采用） · 实际冷却 5s')
+    const g2 = wrapper.findAll('[data-test="routing-account-row"]')[0]
+    expect(g2.get('[data-test="cooldown-detail"]').text()).toBe(
+      '上游 502 过载 · 上游建议 245s（未采用） · 实际冷却 5s · 响应头 retry-after'
+    )
   })
 
   it('expands a row to the full upstream headers and copies them', async () => {

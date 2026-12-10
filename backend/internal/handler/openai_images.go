@@ -147,6 +147,8 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
+	finishCooldownDeferral := beginModelCooldownDeferral(c)
+	defer finishCooldownDeferral()
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
 
 	maxAccountSwitches := h.maxAccountSwitches
@@ -259,6 +261,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			// 冷却 scope 绑定调度器本轮选号用的模型。
 			return h.gatewayService.ForwardImages(service.BindModelCooldownRequestModel(requestCtx, c, routingModel), c, account, body, parsed, channelMapping.MappedModel)
 		}()
+		recordModelCooldownAttempt(c, account.ID, err)
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs
@@ -333,6 +336,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
+					flushModelCooldownDeferral(c) // 换号：落下延迟的非 429 冷却
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {

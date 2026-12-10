@@ -44,8 +44,12 @@ export interface RoutingAttempt {
   error_kind?: RoutingErrorKind | string
   /** 上游错误消息（截断 ≤512） */
   upstream_message?: string
-  /** 解析出的上游等待秒数；未给出（用了默认值）时缺省 */
+  /** 上游建议的等待秒数（可能只记录、未采用）；未给出时缺省 */
   retry_after_seconds?: number | null
+  /** 上游建议是否被采用为冷却时长；旧数据缺省 */
+  retry_after_applied?: boolean
+  /** 实际生效的冷却秒数；旧数据缺省 */
+  cooldown_seconds?: number | null
   /** 等待时间来源：header:retry-after / body:resets_in_seconds / default … */
   retry_after_source?: string
   /** 本次失败写入冷却的模型 scope */

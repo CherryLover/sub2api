@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -311,9 +310,12 @@ func newOpenAIUpstreamFailoverError(
 		ResponseHeaders:        responseHeaders.Clone(),
 		RetryableOnSameAccount: retryableOnSameAccount || requestScopedCapacity,
 		RequestScopedTransient: requestScopedCapacity,
+		Overloaded:             requestScopedCapacity,
 	}
-	// 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，也不当作请求级瞬时故障。
-	if _, _, hasWait := ParseUpstreamRetryAfter(statusCode, responseHeaders, responseBody, time.Now()); hasWait {
+	// 过载（请求级降载）：同账号有界重试，间隔走 handler 的指数退避（0.5/1/2s）——上游
+	// retry-after 只记录不采用（#86 之前线上 SSE 体解析不到它，实际生效的也正是退避）。
+	// 429 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，也不当作请求级瞬时故障。
+	if !requestScopedCapacity && UpstreamRequiresAccountSwitch(statusCode, responseHeaders, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
 	}

@@ -2195,16 +2195,12 @@ func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, accoun
 	if !ok || scope == "" {
 		return
 	}
-	seconds := RetryAfterWholeSeconds(wait)
 	writeAccountModelCooldown(ctx, s.accountRepo, account, ModelCooldown{
-		Scope:             scope,
-		Until:             now.Add(time.Duration(seconds) * time.Second),
-		Reason:            ModelCooldownReasonUpstream429,
-		StatusCode:        http.StatusTooManyRequests,
-		RetryAfterSeconds: &seconds,
-		RetryAfterSource:  source,
-		Message:           modelCooldownMessage(body),
-	}, now)
+		Scope:      scope,
+		Reason:     ModelCooldownReasonUpstream429,
+		StatusCode: http.StatusTooManyRequests,
+		Message:    modelCooldownMessage(body),
+	}.withTiming(now, wait, source, true, true, 0), now)
 
 	if account.Status == StatusError {
 		if err := s.accountRepo.ClearError(ctx, account.ID); err != nil {

@@ -101,16 +101,11 @@ export default {
   },
   cooldown: {
     remaining: '{time} left',
-    expired: 'Cooldown over',
-    wait: 'wait {n}s',
-    status: 'Upstream {code}',
-    overloaded: 'Upstream {code} overloaded'
+    expired: 'Cooldown over'
   },
   waitSource: {
     header: 'header {name}',
-    body: 'body {name}',
-    default: 'no upstream wait time, default cooldown',
-    defaultFor: 'no upstream wait time, default cooldown {n}s'
+    body: 'body {name}'
   },
   headers: {
     title: 'Upstream response headers ({n})',
@@ -138,7 +133,7 @@ export default {
     status: 'Upstream status',
     kind: 'Error kind',
     message: 'Upstream message',
-    wait: 'Wait (source)',
+    wait: 'Upstream suggestion / applied cooldown',
     cooldown: 'Model cooldown',
     next: 'Next',
     duration: 'Duration',

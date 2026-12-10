@@ -3,10 +3,10 @@
 //  ----------------------------------------------------------------------------
 //    1. 逐项检查   accountVerdicts     后端 checks 优先；旧记录按 stage / reason / 关卡推断
 //    2. 模型冷却   accountCooldown     账号快照优先；缺省回退到该账号最后一次尝试
-//    3. 文案       冷却原因 / 等待来源 / 响应头（时间计算统一在 cooldownTime.ts）
+//    3. 文案       等待来源 / 响应头（冷却文案统一在 cooldownText.ts，时间在 cooldownTime.ts）
 //  每一项检查是三值：true ✓ / false ✗ / null —（旧记录没有这项信息）。
 // ============================================================================
-import type { RoutingAttempt, RoutingGate } from '@/types'
+import type { ModelCooldownRecord, RoutingAttempt, RoutingGate } from '@/types'
 import type { GroupAccountRow } from './errorDiagnosis'
 import { remainingMs } from './cooldownTime'
 
@@ -117,10 +117,8 @@ export function accountVerdicts(row: GroupAccountRow, now = Date.now()): Account
 
 export interface CooldownView {
   until: string | null
-  reason: string
-  /** 等待时间来源（只有尝试记录里有） */
-  source: string
-  retryAfterSeconds: number | null
+  /** 与账号 extra 冷却记录同形，交给 utils/cooldownText 统一出文案 */
+  record: ModelCooldownRecord
 }
 
 function isFuture(iso: string | null | undefined, now: number): boolean {
@@ -131,14 +129,26 @@ function lastCooldownAttempt(accountId: number, attempts: RoutingAttempt[]): Rou
   return [...attempts].reverse().find((a) => a.account_id === accountId && (a.cooldown_until || a.retry_after_source))
 }
 
+/** 一次尝试 → 冷却记录：上游建议 / 是否采用 / 实际冷却 */
+export function attemptCooldownRecord(a: RoutingAttempt | null | undefined): ModelCooldownRecord {
+  if (!a) return {}
+  return {
+    status_code: a.status_code || undefined,
+    retry_after_seconds: a.retry_after_seconds,
+    retry_after_source: a.retry_after_source,
+    retry_after_applied: a.retry_after_applied,
+    cooldown_seconds: a.cooldown_seconds,
+    rate_limit_reset_at: a.cooldown_until ?? undefined
+  }
+}
+
 /** 冷却信息：账号快照优先，缺省回退到该账号最后一次写了冷却的尝试 */
 export function accountCooldown(row: GroupAccountRow, attempts: RoutingAttempt[]): CooldownView {
   const a = lastCooldownAttempt(row.id, attempts)
+  const record = attemptCooldownRecord(a)
   return {
     until: row.cooldownUntil || a?.cooldown_until || null,
-    reason: row.cooldownReason,
-    source: a?.retry_after_source || '',
-    retryAfterSeconds: a?.retry_after_seconds ?? null
+    record: row.cooldownReason ? { ...record, reason: row.cooldownReason } : record
   }
 }
 
@@ -146,26 +156,15 @@ export function accountCooldown(row: GroupAccountRow, attempts: RoutingAttempt[]
 //  3. 文案
 // ---------------------------------------------------------------------------
 
-const COOLDOWN_REASON = /^upstream_(\d{3})(_overloaded)?/
-
-/** upstream_429 → 上游 429；upstream_502_overloaded → 上游 502 过载；其它原样 */
-export function cooldownReasonLabel(t: Translate, reason: string | null | undefined): string {
-  const m = COOLDOWN_REASON.exec(String(reason || ''))
-  if (!m) return String(reason || '')
-  return t(`${NS}.cooldown.${m[2] ? 'overloaded' : 'status'}`, { code: m[1] })
-}
-
 const WAIT_SOURCE = /^(header|body):(.+)$/
 
 /**
- * header:retry-after → 响应头 retry-after；default → 默认冷却（时长可配置，不写死）。
- * seconds：已知的实际冷却秒数（cooldown_until − 失败时刻），未知时只说“默认冷却”。
+ * header:retry-after → 响应头 retry-after；default → 空串
+ * （「默认冷却」已由 utils/cooldownText 的等待文案表达，不重复）。
  */
-export function waitSourceLabel(t: Translate, source: string | null | undefined, seconds?: number | null): string {
+export function waitSourceLabel(t: Translate, source: string | null | undefined): string {
   const raw = String(source || '')
-  if (raw === 'default') {
-    return typeof seconds === 'number' ? t(`${NS}.waitSource.defaultFor`, { n: seconds }) : t(`${NS}.waitSource.default`)
-  }
+  if (raw === 'default') return ''
   const m = WAIT_SOURCE.exec(raw)
   return m ? t(`${NS}.waitSource.${m[1]}`, { name: m[2] }) : raw
 }

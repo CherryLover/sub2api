@@ -42,7 +42,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/AccountCooldownNotice.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.expiry.spec.ts \
 	src/utils/__tests__/modelCooldown.spec.ts \
-	src/utils/__tests__/cooldownTime.spec.ts
+	src/utils/__tests__/cooldownTime.spec.ts \
+	src/utils/__tests__/cooldownText.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend

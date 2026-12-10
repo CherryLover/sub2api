@@ -57,9 +57,9 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	}
 	stateCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
-	// 过载降载（server_is_overloaded / slow_down）：不是账号健康问题，但上游明确要求等待
-	// （常带 retry-after，2026-12 线上见过 305s）。只冷却本次 (账号, 模型)，账号对其它
-	// 模型照常可调度；请求随即换号，不在同一账号上原地重试。
+	// 过载降载（server_is_overloaded / slow_down）：不是账号健康问题。只冷却本次 (账号, 模型)
+	// 默认时长（5s）——上游常带 retry-after≈300s（2026-12 线上），只记录不采用，否则整池
+	// 几分钟内被冷光；账号对其它模型照常可调度，请求按 #86 之前的规则做同账号有界重试。
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
 		if s != nil && s.rateLimitService != nil && len(canonicalModel) > 0 {
 			s.rateLimitService.ApplyModelCooldown(stateCtx, account, canonicalModel[0], UpstreamThrottle{StatusCode: statusCode, Headers: headers, Body: responseBody})

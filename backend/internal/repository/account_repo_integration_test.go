@@ -1703,8 +1703,10 @@ func (s *AccountRepoSuite) TestSetModelCooldownWritesEntryAndLastEvent() {
 		Until:             until,
 		Reason:            "upstream_502_overloaded",
 		StatusCode:        502,
+		CooldownSeconds:   5,
 		RetryAfterSeconds: &wait,
 		RetryAfterSource:  service.RetryAfterSourceBodyHeadersRetryMs,
+		RetryAfterApplied: false,
 		Message:           "Our servers are currently overloaded.",
 	})
 	s.Require().NoError(err)
@@ -1720,10 +1722,18 @@ func (s *AccountRepoSuite) TestSetModelCooldownWritesEntryAndLastEvent() {
 	s.Require().Equal("upstream_502_overloaded", entry["reason"])
 	s.Require().EqualValues(502, entry["status_code"])
 	s.Require().EqualValues(305, entry["retry_after_seconds"])
+	s.Require().EqualValues(5, entry["cooldown_seconds"])
+	s.Require().Equal(false, entry["retry_after_applied"])
 	s.Require().Equal(service.RetryAfterSourceBodyHeadersRetryMs, entry["retry_after_source"])
 	event, ok := got.Extra["last_cooldown_event"].(map[string]any)
 	s.Require().True(ok)
 	s.Require().Equal("gpt-5.5", event["model"])
+	last, ok := got.Extra["model_throttle_last"].(map[string]any)
+	s.Require().True(ok)
+	lastEntry, ok := last["gpt-5.5"].(map[string]any)
+	s.Require().True(ok)
+	s.Require().Equal("upstream_502_overloaded", lastEntry["reason"])
+	s.Require().EqualValues(305, lastEntry["retry_after_seconds"])
 	s.Require().True(got.IsSchedulable(), "a model cooldown never makes the account unschedulable")
 
 	// 账号列表的 rate_limited 筛选 = 至少一个模型正在冷却。
@@ -1759,6 +1769,10 @@ func (s *AccountRepoSuite) TestSetModelCooldownIsMonotonic() {
 	s.Require().NoError(err)
 	entry := got.Extra["model_rate_limits"].(map[string]any)["gpt-5.5"].(map[string]any)
 	s.Require().Equal(longer.Format(time.RFC3339), entry["rate_limit_reset_at"])
+	s.Require().Equal("upstream_429", entry["reason"])
+	// 守卫保留了旧冷却，但本次节流事件仍记进 model_throttle_last（同一条 UPDATE）。
+	last := got.Extra["model_throttle_last"].(map[string]any)["gpt-5.5"].(map[string]any)
+	s.Require().Equal(shorter.Format(time.RFC3339), last["rate_limit_reset_at"])
 
 	// 更长的冷却照常写入。
 	evenLonger := longer.Add(time.Hour)
@@ -1768,6 +1782,80 @@ func (s *AccountRepoSuite) TestSetModelCooldownIsMonotonic() {
 
 	_, err = s.repo.SetModelCooldown(s.ctx, 99999999, service.ModelCooldown{Scope: "gpt-5.5", Until: evenLonger})
 	s.Require().ErrorIs(err, service.ErrAccountNotFound)
+}
+
+// 过载在 429 冷却期内到来：5s 默认冷却不缩短 429 那条，model_throttle_last 记过载事件；
+// 超过 24h 的旧事件在写入时被剪掉；清除限流（ClearRateLimit / ClearModelRateLimits）保留历史。
+func (s *AccountRepoSuite) TestSetModelCooldownThrottleLastPrunesAndSurvivesClear() {
+	stale := time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339)
+	recent := time.Now().Add(-23 * time.Hour).UTC().Format(time.RFC3339)
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-model-throttle-last", Schedulable: true, Extra: map[string]any{
+		"model_throttle_last": map[string]any{
+			"old-model":    map[string]any{"rate_limited_at": stale},
+			"recent-model": map[string]any{"rate_limited_at": recent},
+		},
+	}})
+
+	wait30 := 30
+	until429 := time.Now().Add(30 * time.Second).UTC().Truncate(time.Second).Add(time.Second)
+	kept, err := s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{
+		Scope: "gpt-5.5", Until: until429, Reason: "upstream_429", StatusCode: 429,
+		CooldownSeconds: 30, RetryAfterSeconds: &wait30, RetryAfterSource: service.RetryAfterSourceHeaderRetryAfter, RetryAfterApplied: true,
+	})
+	s.Require().NoError(err)
+	s.Require().Nil(kept)
+
+	wait305 := 305
+	until502 := time.Now().Add(5 * time.Second).UTC().Truncate(time.Second).Add(time.Second)
+	kept, err = s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{
+		Scope: "gpt-5.5", Until: until502, Reason: "upstream_502_overloaded", StatusCode: 502,
+		CooldownSeconds: 5, RetryAfterSeconds: &wait305, RetryAfterSource: service.RetryAfterSourceBodyHeadersRetryAfter,
+	})
+	s.Require().NoError(err)
+	s.Require().NotNil(kept)
+	s.Require().True(until429.Equal(*kept), "overload default must not shorten the active 429 cooldown")
+
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	active := got.Extra["model_rate_limits"].(map[string]any)["gpt-5.5"].(map[string]any)
+	s.Require().Equal("upstream_429", active["reason"])
+	s.Require().Equal(true, active["retry_after_applied"])
+	s.Require().Equal("upstream_429", got.Extra["last_cooldown_event"].(map[string]any)["reason"])
+	last := got.Extra["model_throttle_last"].(map[string]any)
+	s.Require().NotContains(last, "old-model", "events older than 24h are pruned")
+	s.Require().Contains(last, "recent-model")
+	latest := last["gpt-5.5"].(map[string]any)
+	s.Require().Equal("upstream_502_overloaded", latest["reason"])
+	s.Require().EqualValues(305, latest["retry_after_seconds"])
+	s.Require().EqualValues(5, latest["cooldown_seconds"])
+	s.Require().Equal(false, latest["retry_after_applied"])
+
+	s.Require().NoError(s.repo.ClearRateLimit(s.ctx, account.ID))
+	s.Require().NoError(s.repo.ClearModelRateLimits(s.ctx, account.ID))
+	got, err = s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().NotContains(got.Extra, "model_rate_limits")
+	last, ok := got.Extra["model_throttle_last"].(map[string]any)
+	s.Require().True(ok, "clearing rate limits keeps the throttle history")
+	s.Require().Contains(last, "gpt-5.5")
+}
+
+// extra 为 JSON null 时 SetModelCooldown 照常写入（不因 jsonb_set 作用在标量上而报错）。
+func (s *AccountRepoSuite) TestSetModelCooldownHandlesJSONNullExtra() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-model-cooldown-null-extra", Schedulable: true})
+	_, err := s.repo.sql.ExecContext(s.ctx, `UPDATE accounts SET extra = 'null'::jsonb WHERE id = $1`, account.ID)
+	s.Require().NoError(err)
+	until := time.Now().Add(5 * time.Second).UTC().Truncate(time.Second).Add(time.Second)
+
+	kept, err := s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{Scope: "gpt-5.5", Until: until, Reason: "upstream_502_overloaded", StatusCode: 502, CooldownSeconds: 5})
+	s.Require().NoError(err)
+	s.Require().Nil(kept)
+
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	entry := got.Extra["model_rate_limits"].(map[string]any)["gpt-5.5"].(map[string]any)
+	s.Require().Equal(until.Format(time.RFC3339), entry["rate_limit_reset_at"])
+	s.Require().Contains(got.Extra["model_throttle_last"].(map[string]any), "gpt-5.5")
 }
 
 // SetModelRateLimit（惩罚类写入的旧入口）同样单调：不得缩短已有的更长冷却。

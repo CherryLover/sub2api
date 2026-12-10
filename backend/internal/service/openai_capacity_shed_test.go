@@ -119,13 +119,42 @@ func TestOpenAIHTTPCapacityShedIsRequestScopedForOAuthAccounts(t *testing.T) {
 	require.Equal(t, []string{"gpt-5"}, repo.modelCooldowns)
 }
 
+// 过载的上游 retry-after 只记录不采用：同账号重试间隔不取它（SameAccountRetryDelay=0），
+// 由 handler 的指数退避（0.5/1/2s）决定。
+func TestOpenAICapacityShedIgnoresRetryAfterForSameAccountDelay(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		headers http.Header
+		body    string
+	}{
+		{name: "http seconds", headers: http.Header{"Retry-After": []string{"6"}}},
+		{name: "http milliseconds", headers: http.Header{"Retry-After-Ms": []string{"6000"}}},
+		{name: "body seconds", body: `{"error":{"headers":{"retry-after":"7"},"message":"Our servers are currently overloaded. Please try again later."}}`},
+		{name: "sse body", body: "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after\":\"305\"}}}\n\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failoverErr := newOpenAIUpstreamFailoverError(
+				http.StatusServiceUnavailable,
+				test.headers,
+				[]byte(test.body),
+				"Our servers are currently overloaded. Please try again later.",
+				false,
+			)
+			require.True(t, failoverErr.RequestScopedTransient)
+			require.True(t, failoverErr.AllowsSameAccountRetry(), "overloaded: retry-after is recorded, not applied")
+			require.Zero(t, failoverErr.SameAccountRetryDelay)
+		})
+	}
+}
+
 // 2026-12 线上事故：502 携带 SSE error 事件，error.headers.retry-after=305。
-// 必须解析出 305s、只冷却该模型，并且不在同账号原地重试。
-func TestOpenAIHTTPOverloaded502WithBodyRetryAfterCoolsModelAndSwitches(t *testing.T) {
+// 过载：解析出 305s 只记录不采用，(账号, 模型) 冷却默认 5s；同账号重试照旧（#86 之前的行为）。
+func TestOpenAIHTTPOverloaded502WithBodyRetryAfterCoolsModelForDefaultAndRetriesSameAccount(t *testing.T) {
 	payload := []byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Our servers are currently overloaded.\",\"headers\":{\"retry-after\":\"305\",\"retry-after-ms\":\"305000\"}}}\n\n")
 	failoverErr := newOpenAIUpstreamFailoverError(http.StatusBadGateway, http.Header{}, payload, "overloaded", true)
-	require.False(t, failoverErr.RetryableOnSameAccount)
-	require.False(t, failoverErr.AllowsSameAccountRetry())
+	require.True(t, failoverErr.RetryableOnSameAccount)
+	require.True(t, failoverErr.RequestScopedTransient)
+	require.True(t, failoverErr.AllowsSameAccountRetry())
 
 	repo := &capacityShedAccountRepoStub{}
 	rateLimitService := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
@@ -138,11 +167,14 @@ func TestOpenAIHTTPOverloaded502WithBodyRetryAfterCoolsModelAndSwitches(t *testi
 	require.Zero(t, repo.tempUnschedCalls)
 	resetAt := account.modelRateLimitResetAt("gpt-5.5")
 	require.NotNil(t, resetAt)
-	require.WithinDuration(t, before.Add(305*time.Second), *resetAt, 2*time.Second)
+	require.WithinDuration(t, before.Add(defaultRateLimit429CooldownSeconds*time.Second), *resetAt, 2*time.Second)
 	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "gpt-6-astra"), "other models stay schedulable")
 	event, ok := account.Extra[lastCooldownEventKey].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "gpt-5.5", event["model"])
+	require.Equal(t, 305, event["retry_after_seconds"], "upstream suggestion is still recorded")
+	require.Equal(t, false, event["retry_after_applied"])
+	require.Equal(t, defaultRateLimit429CooldownSeconds, event["cooldown_seconds"])
 	require.Equal(t, RetryAfterSourceBodyHeadersRetryMs, event["retry_after_source"])
 	require.Equal(t, "upstream_502_overloaded", event["reason"])
 }

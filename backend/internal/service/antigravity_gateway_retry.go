@@ -1288,27 +1288,27 @@ func (s *AntigravityGatewayService) writeAntigravityCooldown(ctx context.Context
 	}
 	now := time.Now()
 	wait, source, parsed := ParseUpstreamRetryAfter(w.statusCode, w.headers, w.body, now)
-	if !parsed {
-		wait, source = w.fallbackWait, RetryAfterSourceDefault
-		if wait <= 0 {
-			wait = s.getDefaultRateLimitDuration()
-		}
+	// 只有 429 采用上游等待（解析不到时用调用方给的兜底，如 RetryInfo 推出的 retryDelay）；
+	// 其余（503 RATE_LIMIT_EXCEEDED / 容量耗尽 / 过载 / 5xx）一律共享的默认冷却，
+	// 调用方给的兜底同样来自上游等待，不采用。
+	honors := UpstreamHonorsRetryAfter(w.statusCode, w.body)
+	apply := parsed && honors
+	fallback := w.fallbackWait
+	if !honors {
+		fallback = s.defaultModelCooldown(ctx, account)
+	}
+	if fallback <= 0 {
+		fallback = s.getDefaultRateLimitDuration()
 	}
 	keys := antigravityModelRateLimitKeys(account, scope)
-	if w.familyOnlyWithReset && !parsed && len(keys) > 1 {
+	if w.familyOnlyWithReset && !apply && len(keys) > 1 {
 		keys = keys[:1]
 	}
 	base := ModelCooldown{
-		Until:            ceilToSecond(now.Add(wait)),
-		Reason:           modelCooldownReason(UpstreamThrottle{StatusCode: w.statusCode, Body: w.body}),
-		StatusCode:       w.statusCode,
-		RetryAfterSource: source,
-		Message:          modelCooldownMessage(w.body),
-	}
-	if parsed {
-		seconds := RetryAfterWholeSeconds(wait)
-		base.RetryAfterSeconds = &seconds
-	}
+		Reason:     modelCooldownReason(UpstreamThrottle{StatusCode: w.statusCode, Body: w.body}),
+		StatusCode: w.statusCode,
+		Message:    modelCooldownMessage(w.body),
+	}.withTiming(now, wait, source, parsed, apply, fallback)
 	for _, key := range keys {
 		cooldown := base
 		cooldown.Scope = key
@@ -1322,8 +1322,20 @@ func (s *AntigravityGatewayService) writeAntigravityCooldown(ctx context.Context
 		}
 	}
 	logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d model_rate_limited after_smart_retry=%v model=%s keys=%s account=%d reset_at=%v source=%s",
-		w.prefix, w.statusCode, w.afterSmartRetry, scope, strings.Join(keys, ","), account.ID, base.Until.Format("15:04:05"), source)
+		w.prefix, w.statusCode, w.afterSmartRetry, scope, strings.Join(keys, ","), account.ID, base.Until.Format("15:04:05"), base.RetryAfterSource)
 	return true
+}
+
+// defaultModelCooldown 返回非 429 冷却时长：共享的默认冷却（设置里的 429 兜底冷却，默认 5s）；
+// 没有 RateLimitService 或默认冷却被关闭时返回 0，由调用方退回 Antigravity 自己的默认值。
+func (s *AntigravityGatewayService) defaultModelCooldown(ctx context.Context, account *Account) time.Duration {
+	if s == nil || s.rateLimitService == nil {
+		return 0
+	}
+	if wait, enabled := s.rateLimitService.get429FallbackCooldown(ctx, account); enabled {
+		return wait
+	}
+	return 0
 }
 
 // antigravityCooldownScope：优先用入口绑定的调度模型推导（与调度读取一致），

@@ -95,6 +95,38 @@ func effectiveSameAccountRetryLimit(failoverErr *service.UpstreamFailoverError, 
 	return limit
 }
 
+// ── 非 429 冷却延迟写入（见 service.ModelCooldownDeferral）────────────────────
+
+// beginModelCooldownDeferral 给本请求装上非 429 冷却延迟箱：同账号重试期间刚失败的
+// (账号, 模型) 不被冷却，调度器才能把重试真正落回同一账号。返回的 finish 由调用方 defer，
+// 把剩余的待写冷却全部落库——成功账号自己的冷却已在 recordModelCooldownAttempt 时丢弃，
+// 不靠 HTTP 状态猜测成败（流式响应可能先写出 200 再失败）。
+func beginModelCooldownDeferral(c *gin.Context) func() {
+	if c == nil || c.Request == nil {
+		return func() {}
+	}
+	ctx, deferral := service.WithModelCooldownDeferral(c.Request.Context())
+	c.Request = c.Request.WithContext(ctx)
+	return deferral.Flush
+}
+
+// recordModelCooldownAttempt 在每次上游尝试结束后调用：其它账号的待写冷却落库；
+// 本账号成功（err==nil）时丢弃它自己的待写冷却。
+func recordModelCooldownAttempt(c *gin.Context, accountID int64, err error) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	service.ModelCooldownDeferralFromContext(c.Request.Context()).Attempt(accountID, err)
+}
+
+// flushModelCooldownDeferral 在换号时落下延迟的冷却（离开该账号后它才应当被调度器避开）。
+func flushModelCooldownDeferral(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	service.ModelCooldownDeferralFromContext(c.Request.Context()).Flush()
+}
+
 // FailoverState 跨循环迭代共享的 failover 状态
 type FailoverState struct {
 	SwitchCount           int
@@ -213,6 +245,9 @@ func (s *FailoverState) HandleFailoverError(
 		}
 		return FailoverContinue
 	}
+
+	// 离开该账号（换号 / 放弃）：落下同账号重试期间延迟的非 429 冷却。
+	service.ModelCooldownDeferralFromContext(ctx).Flush()
 
 	// 同账号重试用尽。明确禁止换号的错误停在这里，不摘号、不打穿号池。
 	if !failoverErr.ShouldRetryNextAccount() {

@@ -52,9 +52,9 @@
               </td>
               <td data-test="attempt-wait" class="whitespace-nowrap px-3 py-2">
                 <template v-if="hasWait(a)">
-                  <span class="tabular-nums">{{ typeof a.retry_after_seconds === 'number' ? `${a.retry_after_seconds}s` : '—' }}</span>
+                  <span data-test="attempt-wait-text" class="tabular-nums">{{ cooldownWaitLabel(t, attemptCooldownRecord(a)) || '—' }}</span>
                   <div
-                    v-if="a.retry_after_source"
+                    v-if="waitSourceLabel(t, a.retry_after_source)"
                     data-test="attempt-wait-source"
                     class="text-[11px] text-gray-500 dark:text-gray-400"
                     :title="a.retry_after_source"
@@ -63,7 +63,13 @@
                 <span v-else class="text-gray-400">—</span>
               </td>
               <td data-test="attempt-cooldown" class="min-w-[9rem] px-3 py-2">
-                <CooldownBadge v-if="a.cooldown_until" :until="a.cooldown_until" :now="now" :model="a.cooldown_model" />
+                <CooldownBadge
+                  v-if="a.cooldown_until"
+                  :until="a.cooldown_until"
+                  :now="now"
+                  :model="a.cooldown_model"
+                  :record="attemptCooldownRecord(a)"
+                />
                 <span v-else-if="a.cooldown_model" class="font-mono">{{ a.cooldown_model }}</span>
                 <span v-else class="text-gray-400">—</span>
               </td>
@@ -113,7 +119,8 @@ import { useI18n } from 'vue-i18n'
 import type { RoutingAttempt } from '@/types'
 import { formatAttemptDuration } from '@/utils/routingLabels'
 import { attemptErrorKind } from '@/utils/errorDiagnosis'
-import { waitSourceLabel } from '@/utils/errorDiagnosisChecks'
+import { attemptCooldownRecord, waitSourceLabel } from '@/utils/errorDiagnosisChecks'
+import { cooldownWaitLabel } from '@/utils/cooldownText'
 import CooldownBadge from './CooldownBadge.vue'
 import UpstreamHeadersTable from './UpstreamHeadersTable.vue'
 
@@ -149,7 +156,7 @@ function headerCount(a: RoutingAttempt): number {
 }
 
 function hasWait(a: RoutingAttempt): boolean {
-  return typeof a.retry_after_seconds === 'number' || !!a.retry_after_source
+  return typeof a.retry_after_seconds === 'number' || typeof a.cooldown_seconds === 'number' || !!a.retry_after_source
 }
 
 function isSuccess(code: number): boolean {
