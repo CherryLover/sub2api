@@ -459,7 +459,7 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 				mustCreateAccount(s.T(), client, &service.Account{Name: "active-normal", Status: service.StatusActive})
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
 				err := client.Account.UpdateOneID(rateLimited.ID).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(10 * time.Minute))).
 					Exec(context.Background())
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
@@ -473,10 +473,11 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 					Exec(context.Background())
 				s.Require().NoError(err)
 			},
-			status:    service.StatusActive,
-			wantCount: 1,
+			status: service.StatusActive,
+			// 模型冷却不让账号整体退出调度：active 筛选包含它。
+			wantCount: 2,
 			validate: func(accounts []service.Account) {
-				s.Require().Equal("active-normal", accounts[0].Name)
+				s.Require().ElementsMatch([]string{"active-normal", "active-rate-limited"}, []string{accounts[0].Name, accounts[1].Name})
 			},
 		},
 		{
@@ -491,7 +492,7 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
 				err = client.Account.UpdateOneID(rateLimited.ID).
 					SetSchedulable(false).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(10 * time.Minute))).
 					Exec(context.Background())
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
@@ -501,10 +502,11 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 					Exec(context.Background())
 				s.Require().NoError(err)
 			},
-			status:    "unschedulable",
-			wantCount: 1,
+			status: "unschedulable",
+			// 手动停调 + 模型冷却仍是"手动停调"；临时停调的账号被排除。
+			wantCount: 2,
 			validate: func(accounts []service.Account) {
-				s.Require().Equal("active-unsched", accounts[0].Name)
+				s.Require().ElementsMatch([]string{"active-unsched", "active-rate-limited"}, []string{accounts[0].Name, accounts[1].Name})
 			},
 		},
 		{
@@ -512,12 +514,12 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 			setup: func(client *dbent.Client) {
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
 				err := client.Account.UpdateOneID(rateLimited.ID).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(10 * time.Minute))).
 					Exec(context.Background())
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
 				err = client.Account.UpdateOneID(tempUnsched.ID).
-					SetRateLimitResetAt(time.Now().Add(20 * time.Minute)).
+					SetExtra(modelCooldownExtraForRepoTest(time.Now().Add(20 * time.Minute))).
 					SetTempUnschedulableUntil(time.Now().Add(15 * time.Minute)).
 					Exec(context.Background())
 				s.Require().NoError(err)
@@ -1726,4 +1728,11 @@ func (s *AccountRepoSuite) TestSetModelCooldownWritesEntryAndLastEvent() {
 	s.Require().NoError(err)
 	s.Require().Len(accounts, 1)
 	s.Require().Equal(account.ID, accounts[0].ID)
+}
+
+// modelCooldownExtraForRepoTest 构造一条 gpt-5.5 的模型冷却（账号级限流列已废弃）。
+func modelCooldownExtraForRepoTest(until time.Time) map[string]any {
+	return map[string]any{"model_rate_limits": map[string]any{
+		"gpt-5.5": map[string]any{"rate_limit_reset_at": until.UTC().Format(time.RFC3339)},
+	}}
 }
