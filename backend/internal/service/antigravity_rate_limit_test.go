@@ -550,7 +550,7 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 		modelName                        string
 	}{
 		{
-			name:    "OAuth account with short delay (< 7s) - smart retry",
+			name:    "OAuth account with short delay (< 7s) - rate limit model and switch (no same-account wait)",
 			account: oauthAccount,
 			body: `{
 				"error": {
@@ -561,13 +561,12 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 					]
 				}
 			}`,
-			expectedShouldRetry:     true,
-			expectedShouldRateLimit: false,
-			minWait:                 1 * time.Second, // 0.5s < 1s, 使用最小等待时间 1s
+			expectedShouldRetry:     false,
+			expectedShouldRateLimit: true,
 			modelName:               "claude-opus-4",
 		},
 		{
-			name:    "SetupToken account with short delay - smart retry",
+			name:    "SetupToken account with short delay - rate limit model and switch (no same-account wait)",
 			account: setupTokenAccount,
 			body: `{
 				"error": {
@@ -578,9 +577,8 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 					]
 				}
 			}`,
-			expectedShouldRetry:     true,
-			expectedShouldRateLimit: false,
-			minWait:                 3 * time.Second,
+			expectedShouldRetry:     false,
+			expectedShouldRateLimit: true,
 			modelName:               "gemini-3-flash",
 		},
 		{
@@ -600,7 +598,7 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 			modelName:               "claude-sonnet-4-5",
 		},
 		{
-			name:    "Upstream account with short delay - smart retry",
+			name:    "Upstream account with short delay - rate limit model and switch (no same-account wait)",
 			account: upstreamAccount,
 			body: `{
 				"error": {
@@ -611,9 +609,8 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 					]
 				}
 			}`,
-			expectedShouldRetry:     true,
-			expectedShouldRateLimit: false,
-			minWait:                 2 * time.Second,
+			expectedShouldRetry:     false,
+			expectedShouldRateLimit: true,
 			modelName:               "claude-sonnet-4-5",
 		},
 		{
@@ -701,7 +698,7 @@ func TestShouldTriggerAntigravitySmartRetry(t *testing.T) {
 			}`,
 			expectedShouldRetry:     false,
 			expectedShouldRateLimit: true,
-			minWait:                 30 * time.Second,
+			minWait:                 antigravityDefaultRateLimitDuration,
 			modelName:               "claude-sonnet-4-5",
 		},
 	}

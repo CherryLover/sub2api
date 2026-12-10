@@ -3052,7 +3052,7 @@ func TestGrokRateLimitResetAtUsesFutureWindowAfterRetryAfterExpires(t *testing.T
 		},
 	}
 
-	resetAt, limited := grokRateLimitResetAt(snapshot, now)
+	resetAt, _, limited := grokRateLimitReset(snapshot, now)
 
 	require.True(t, limited)
 	require.WithinDuration(t, windowReset, resetAt, time.Second)

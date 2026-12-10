@@ -702,6 +702,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 ) (*OpenAIForwardResult, error) {
 	startTime := time.Now()
 	requestModel := strings.TrimSpace(parsed.Model)
+	ctx = bindModelCooldownRequest(ctx, c, requestModel) // 冷却 scope = 调度器选号用的请求模型
 	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
 		requestModel = mapped
 	}

@@ -37,6 +37,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	reqStream bool,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
+	ctx = bindModelCooldownRequest(ctx, c, originalModel) // 冷却 scope = 调度器选号用的请求模型
 	if account.Type != AccountTypeOAuth && account.Type != AccountTypeAPIKey {
 		return nil, fmt.Errorf("grok account type %s is not supported by Responses forwarding", account.Type)
 	}
@@ -1517,7 +1518,7 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.
 	}
 	accountID := account.ID
 	now := time.Now()
-	resetAt, hasActiveLimit := grokRateLimitResetAt(snapshot, now)
+	resetAt, resetSource, hasActiveLimit := grokRateLimitReset(snapshot, now)
 	if hasActiveLimit {
 		normalizeGrokExhaustedWindowResets(snapshot, resetAt, now)
 	}
@@ -1559,7 +1560,7 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.
 	// the upstream pool. Other accounts install the immediate runtime and durable
 	// rate-limit state when the observed window is exhausted.
 	if installRateLimit && hasActiveLimit && !account.IsPoolMode() {
-		s.rateLimitGrok(stateCtx, account, resetAt)
+		s.rateLimitGrok(stateCtx, account, resetAt, resetSource)
 	}
 }
 
@@ -1606,10 +1607,13 @@ func normalizeGrokExhaustedWindowResets(snapshot *xai.QuotaSnapshot, resetAt, no
 	}
 }
 
-func grokRateLimitResetAt(snapshot *xai.QuotaSnapshot, now time.Time) (time.Time, bool) {
+// grokRateLimitReset 返回 Grok 限流截止时间及其真实来源
+// （header:retry-after / header:x-ratelimit-reset-* / default），写冷却记录用。
+func grokRateLimitReset(snapshot *xai.QuotaSnapshot, now time.Time) (time.Time, string, bool) {
 	if snapshot == nil {
-		return time.Time{}, false
+		return time.Time{}, "", false
 	}
+	source := ""
 
 	// Retry-After is xAI's explicit retry boundary. Use the observation time so
 	// a persisted snapshot does not start a fresh cooldown every time it is read.
@@ -1623,6 +1627,7 @@ func grokRateLimitResetAt(snapshot *xai.QuotaSnapshot, now time.Time) (time.Time
 		retryAfterResetAt := observedAt.Add(time.Duration(*snapshot.RetryAfterSeconds) * time.Second)
 		if retryAfterResetAt.After(now) {
 			resetAt = retryAfterResetAt
+			source = RetryAfterSourceHeaderRetryAfter
 		} else {
 			retryAfterExpired = true
 		}
@@ -1642,21 +1647,22 @@ func grokRateLimitResetAt(snapshot *xai.QuotaSnapshot, now time.Time) (time.Time
 		}
 		if candidate.After(now) && candidate.After(resetAt) {
 			resetAt = candidate
+			source = RetryAfterSourceHeaderRateLimitReset
 		}
 	}
 	if !resetAt.IsZero() {
-		return resetAt, true
+		return resetAt, source, true
 	}
 	// An observed Retry-After is an absolute boundary once combined with the
 	// snapshot timestamp. Do not turn an expired persisted snapshot into a new
 	// rolling fallback cooldown, but still allow a later explicit window reset.
 	if retryAfterExpired {
-		return time.Time{}, false
+		return time.Time{}, "", false
 	}
 	if exhausted || snapshot.StatusCode == http.StatusTooManyRequests {
-		return now.Add(grokRateLimitFallbackCooldown), true
+		return now.Add(grokRateLimitFallbackCooldown), RetryAfterSourceDefault, true
 	}
-	return time.Time{}, false
+	return time.Time{}, "", false
 }
 
 func normalizeGrokRateLimitResetAt(resetAt, now time.Time) time.Time {
@@ -1669,41 +1675,44 @@ func normalizeGrokRateLimitResetAt(resetAt, now time.Time) time.Time {
 // persistGrokRateLimit 把 Grok 的限流落成 (账号, 模型) 级冷却；model 为空时只记日志。
 // 截止时间来自 xAI 的 Retry-After / x-ratelimit 窗口头（grokRateLimitResetAt），
 // 解析不到时为默认冷却。
-func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *Account, model string, resetAt time.Time) {
+func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *Account, model string, resetAt time.Time, source string) {
 	if repo == nil || account == nil || account.ID <= 0 {
 		return
 	}
-	if strings.TrimSpace(model) == "" {
-		model = RoutingTraceFromContext(ctx).Model()
-	}
-	scope := modelRateLimitKeyForUpstreamModelNotFound(ctx, account, model)
+	scope := account.modelCooldownScope(ctx, modelCooldownRequestModel(ctx, model))
 	if scope == "" {
 		slog.Warn("grok_model_cooldown_skipped_no_model", "account_id", account.ID)
 		return
 	}
 	now := time.Now()
+	if !resetAt.After(now) || source == "" {
+		source = RetryAfterSourceDefault
+	}
 	resetAt = normalizeGrokRateLimitResetAt(resetAt, now)
 	stateCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
-	seconds := RetryAfterWholeSeconds(resetAt.Sub(now))
-	writeAccountModelCooldown(stateCtx, repo, account, ModelCooldown{
-		Scope:             scope,
-		Until:             now.Add(time.Duration(seconds) * time.Second),
-		Reason:            ModelCooldownReasonUpstream429,
-		StatusCode:        http.StatusTooManyRequests,
-		RetryAfterSeconds: &seconds,
-		RetryAfterSource:  RetryAfterSourceHeaderRateLimitReset,
-	}, now)
+	cooldown := ModelCooldown{
+		Scope:            scope,
+		Until:            ceilToSecond(resetAt),
+		Reason:           ModelCooldownReasonUpstream429,
+		StatusCode:       http.StatusTooManyRequests,
+		RetryAfterSource: source,
+	}
+	if source != RetryAfterSourceDefault {
+		seconds := RetryAfterWholeSeconds(resetAt.Sub(now))
+		cooldown.RetryAfterSeconds = &seconds
+	}
+	writeAccountModelCooldown(stateCtx, repo, account, cooldown, now)
 }
 
-func (s *OpenAIGatewayService) rateLimitGrok(ctx context.Context, account *Account, resetAt time.Time) {
+func (s *OpenAIGatewayService) rateLimitGrok(ctx context.Context, account *Account, resetAt time.Time, source string) {
 	if s == nil || account == nil {
 		return
 	}
 	now := time.Now()
 	resetAt = normalizeGrokRateLimitResetAt(resetAt, now)
 	model := grokRequestedModelFromCtx(ctx)
-	persistGrokRateLimit(ctx, s.accountRepo, account, model, resetAt)
+	persistGrokRateLimit(ctx, s.accountRepo, account, model, resetAt, source)
 
 	// Propagate a short team+model cool so sibling OAuth accounts on the same
 	// xAI team skip the hot model without waiting for each to hit 429 alone.
@@ -1857,12 +1866,12 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 			// apply only a short probe cooldown. Never start a fabricated 24h window
 			// at the instant this error was received.
 			if decision.Class == GrokFailureFreeUsage {
-				if resetAt, limited := grokRateLimitResetAt(parseGrokQuotaSnapshot(headers, statusCode, now), now); limited && resetAt.After(now) {
+				if resetAt, resetSource, limited := grokRateLimitReset(parseGrokQuotaSnapshot(headers, statusCode, now), now); limited && resetAt.After(now) {
 					if decision.Model != "" && isGrokModelSpecificFreeUsage(strings.ToLower(decision.Reason), decision.Model) {
 						markGrokModelQuotaBlock(account.ID, decision.Model, resetAt)
 						return
 					}
-					s.rateLimitGrok(ctx, account, resetAt)
+					s.rateLimitGrok(ctx, account, resetAt, resetSource)
 					return
 				}
 			}

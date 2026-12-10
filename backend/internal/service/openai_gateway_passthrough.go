@@ -1517,7 +1517,7 @@ func (s *OpenAIGatewayService) applyOpenAIStreamThrottleCooldown(c *gin.Context,
 	}
 	ctx, cancel := openAIAccountStateContext(c.Request.Context())
 	defer cancel()
-	s.rateLimitService.ApplyModelCooldown(ctx, account, "", UpstreamThrottle{StatusCode: statusCode, Body: payload})
+	s.rateLimitService.ApplyModelCooldown(ctx, account, modelCooldownRequestModelFromGin(c), UpstreamThrottle{StatusCode: statusCode, Body: payload})
 	return hasWait
 }
 

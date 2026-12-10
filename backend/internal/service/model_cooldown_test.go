@@ -16,11 +16,15 @@ import (
 type modelCooldownRecorderRepo struct {
 	mockAccountRepoForGemini
 	cooldowns []ModelCooldown
+	keptUntil *time.Time // 非 nil 时模拟 SQL 单调守卫拒绝写入
 }
 
-func (r *modelCooldownRecorderRepo) SetModelCooldown(_ context.Context, _ int64, cooldown ModelCooldown) error {
+func (r *modelCooldownRecorderRepo) SetModelCooldown(_ context.Context, _ int64, cooldown ModelCooldown) (*time.Time, error) {
+	if r.keptUntil != nil {
+		return r.keptUntil, nil
+	}
 	r.cooldowns = append(r.cooldowns, cooldown)
-	return nil
+	return nil, nil
 }
 
 func newModelCooldownTestService() (*RateLimitService, *modelCooldownRecorderRepo) {

@@ -732,8 +732,7 @@ func (e *UpstreamFailoverError) AllowsSameAccountRetry() bool {
 	if e == nil || !e.RetryableOnSameAccount {
 		return false
 	}
-	_, _, hasWait := ParseUpstreamRetryAfter(e.StatusCode, e.ResponseHeaders, e.ResponseBody, time.Now())
-	return !hasWait
+	return !UpstreamGaveRetryAfter(e.StatusCode, e.ResponseHeaders, e.ResponseBody)
 }
 
 func (e *UpstreamFailoverError) ShouldRetryNextAccount() bool {

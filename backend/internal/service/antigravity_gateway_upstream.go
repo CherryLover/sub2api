@@ -40,6 +40,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		return nil, fmt.Errorf("missing model")
 	}
 	originalModel := claudeReq.Model
+	ctx = bindModelCooldownRequest(ctx, c, originalModel) // 冷却 scope = 调度器选号用的请求模型
 
 	// 构建上游请求 URL
 	upstreamURL := baseURL + "/v1/messages"

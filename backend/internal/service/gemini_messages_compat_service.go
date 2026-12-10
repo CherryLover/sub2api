@@ -635,6 +635,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	}
 
 	originalModel := req.Model
+	ctx = bindModelCooldownRequest(ctx, c, originalModel) // 冷却 scope = 调度器选号用的请求模型
 	mappedModel := req.Model
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(req.Model)
@@ -877,6 +878,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					AccountID:          account.ID,
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
+					Headers:            CaptureUpstreamHeaders(resp.Header),
 					UpstreamRequestID:  upstreamReqID,
 					Kind:               "signature_error",
 					Message:            upstreamMsg,
@@ -946,7 +948,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				// Mark as rate-limited early so concurrent requests avoid this account.
 				s.handleGeminiUpstreamError(ctx, account, mappedModel, resp.StatusCode, resp.Header, respBody)
 			}
-			if attempt < geminiMaxRetries {
+			// 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，直接交给 failover 换号。
+			if attempt < geminiMaxRetries && !UpstreamGaveRetryAfter(resp.StatusCode, resp.Header, respBody) {
 				upstreamReqID := resp.Header.Get(requestIDHeader)
 				if upstreamReqID == "" {
 					upstreamReqID = resp.Header.Get("x-goog-request-id")
@@ -966,6 +969,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					AccountID:          account.ID,
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
+					Headers:            CaptureUpstreamHeaders(resp.Header),
 					UpstreamRequestID:  upstreamReqID,
 					Kind:               "retry",
 					Message:            upstreamMsg,
@@ -1000,7 +1004,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				if upstreamReqID == "" {
 					upstreamReqID = resp.Header.Get("x-goog-request-id")
 				}
-				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, upstreamReqID); failoverErr != nil {
+				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, upstreamReqID, resp.Header); failoverErr != nil {
 					return nil, failoverErr
 				}
 				if account.IsCustomErrorCodesEnabled() {
@@ -1009,7 +1013,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					})
 				}
 				// 池模式：客户端写出与 ErrorPolicyNone 相同（按上游真实状态码映射），仅跳过账号状态标记。
-				return nil, s.writeGeminiMappedError(c, account, resp.StatusCode, upstreamReqID, respBody)
+				return nil, s.writeGeminiMappedError(c, account, resp.StatusCode, upstreamReqID, respBody, resp.Header)
 			case ErrorPolicyMatched, ErrorPolicyTempUnscheduled:
 				if policy == ErrorPolicyMatched {
 					s.handleGeminiUpstreamError(ctx, account, mappedModel, resp.StatusCode, resp.Header, respBody)
@@ -1033,6 +1037,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					AccountID:          account.ID,
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
+					Headers:            CaptureUpstreamHeaders(resp.Header),
 					UpstreamRequestID:  upstreamReqID,
 					Kind:               "failover",
 					Message:            upstreamMsg,
@@ -1067,6 +1072,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					AccountID:          account.ID,
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
+					Headers:            CaptureUpstreamHeaders(resp.Header),
 					UpstreamRequestID:  upstreamReqID,
 					Kind:               "failover",
 					Message:            upstreamMsg,
@@ -1095,6 +1101,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				AccountID:          account.ID,
 				AccountName:        account.Name,
 				UpstreamStatusCode: resp.StatusCode,
+				Headers:            CaptureUpstreamHeaders(resp.Header),
 				UpstreamRequestID:  upstreamReqID,
 				Kind:               "failover",
 				Message:            upstreamMsg,
@@ -1106,7 +1113,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		if upstreamReqID == "" {
 			upstreamReqID = resp.Header.Get("x-goog-request-id")
 		}
-		return nil, s.writeGeminiMappedError(c, account, resp.StatusCode, upstreamReqID, respBody)
+		return nil, s.writeGeminiMappedError(c, account, resp.StatusCode, upstreamReqID, respBody, resp.Header)
 	}
 
 	requestID := resp.Header.Get(requestIDHeader)
@@ -1189,6 +1196,7 @@ func isGeminiSignatureRelatedError(respBody []byte) bool {
 }
 
 func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (*ForwardResult, error) {
+	ctx = bindModelCooldownRequest(ctx, c, originalModel) // 冷却 scope = 调度器选号用的请求模型
 	beginUpstreamResponseModelObservation(c)
 	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()
@@ -1460,7 +1468,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			if resp.StatusCode == 429 {
 				s.handleGeminiUpstreamError(ctx, account, mappedModel, resp.StatusCode, resp.Header, respBody)
 			}
-			if attempt < geminiMaxRetries {
+			// 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，直接交给 failover 换号。
+			if attempt < geminiMaxRetries && !UpstreamGaveRetryAfter(resp.StatusCode, resp.Header, respBody) {
 				upstreamReqID := resp.Header.Get(requestIDHeader)
 				if upstreamReqID == "" {
 					upstreamReqID = resp.Header.Get("x-goog-request-id")
@@ -1480,6 +1489,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					AccountID:          account.ID,
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
+					Headers:            CaptureUpstreamHeaders(resp.Header),
 					UpstreamRequestID:  upstreamReqID,
 					Kind:               "retry",
 					Message:            upstreamMsg,
@@ -1550,7 +1560,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			policy := s.finalErrorPolicy(ctx, account, resp.StatusCode, respBody, mappedModel, checkedPolicy)
 			switch policy {
 			case ErrorPolicySkipped:
-				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, requestID); failoverErr != nil {
+				if failoverErr := s.skippedErrorPolicyFailoverError(c, account, resp.StatusCode, respBody, requestID, resp.Header); failoverErr != nil {
 					return nil, failoverErr
 				}
 				if account.IsCustomErrorCodesEnabled() {
@@ -1580,6 +1590,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					AccountID:          account.ID,
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
+					Headers:            CaptureUpstreamHeaders(resp.Header),
 					UpstreamRequestID:  requestID,
 					Kind:               "failover",
 					Message:            upstreamMsg,
@@ -1611,6 +1622,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					AccountID:          account.ID,
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
+					Headers:            CaptureUpstreamHeaders(resp.Header),
 					UpstreamRequestID:  requestID,
 					Kind:               "failover",
 					Message:            upstreamMsg,
@@ -1636,6 +1648,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				AccountID:          account.ID,
 				AccountName:        account.Name,
 				UpstreamStatusCode: resp.StatusCode,
+				Headers:            CaptureUpstreamHeaders(resp.Header),
 				UpstreamRequestID:  requestID,
 				Kind:               "failover",
 				Message:            upstreamMsg,
@@ -1773,7 +1786,7 @@ func (s *GeminiMessagesCompatService) shouldFailoverGeminiUpstreamError(statusCo
 // 时构造 failover 错误：可 failover 的状态码返回 UpstreamFailoverError，交给 handler 层换号
 // （池模式账号按 pool_mode_retry_count 先同账号重试）；返回 nil 表示状态码不可 failover，
 // 由调用方决定客户端写出。Skipped 只豁免账号状态标记，不豁免换号，与 OpenAI 网关路径一致。
-func (s *GeminiMessagesCompatService) skippedErrorPolicyFailoverError(c *gin.Context, account *Account, statusCode int, respBody []byte, upstreamRequestID string) *UpstreamFailoverError {
+func (s *GeminiMessagesCompatService) skippedErrorPolicyFailoverError(c *gin.Context, account *Account, statusCode int, respBody []byte, upstreamRequestID string, headers ...http.Header) *UpstreamFailoverError {
 	if !s.shouldFailoverGeminiUpstreamError(statusCode) {
 		return nil
 	}
@@ -1784,6 +1797,7 @@ func (s *GeminiMessagesCompatService) skippedErrorPolicyFailoverError(c *gin.Con
 		AccountID:          account.ID,
 		AccountName:        account.Name,
 		UpstreamStatusCode: statusCode,
+		Headers:            CaptureUpstreamHeaders(firstUpstreamHeader(headers)),
 		UpstreamRequestID:  upstreamRequestID,
 		Kind:               "failover",
 		Message:            upstreamMsg,
@@ -1816,7 +1830,7 @@ func (s *GeminiMessagesCompatService) upstreamErrorDetail(body []byte) string {
 // writeGeminiCustomCodeSkippedError 处理自定义错误码未命中且不可 failover 的上游错误：
 // 客户端统一收到 500 + 固定文案（由 write 按端点格式写出），不透传上游细节；
 // 上游真实状态码与错误信息仅记录到 ops 错误日志。
-func (s *GeminiMessagesCompatService) writeGeminiCustomCodeSkippedError(c *gin.Context, account *Account, upstreamStatus int, upstreamRequestID string, body []byte, write func()) error {
+func (s *GeminiMessagesCompatService) writeGeminiCustomCodeSkippedError(c *gin.Context, account *Account, upstreamStatus int, upstreamRequestID string, body []byte, write func(), headers ...http.Header) error {
 	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(body)))
 	upstreamDetail := s.upstreamErrorDetail(body)
 	setOpsUpstreamError(c, upstreamStatus, upstreamMsg, upstreamDetail)
@@ -1825,6 +1839,7 @@ func (s *GeminiMessagesCompatService) writeGeminiCustomCodeSkippedError(c *gin.C
 		AccountID:          account.ID,
 		AccountName:        account.Name,
 		UpstreamStatusCode: upstreamStatus,
+		Headers:            CaptureUpstreamHeaders(firstUpstreamHeader(headers)),
 		UpstreamRequestID:  upstreamRequestID,
 		Kind:               "http_error",
 		Message:            upstreamMsg,
@@ -1853,6 +1868,7 @@ func (s *GeminiMessagesCompatService) writeGeminiNativeUpstreamError(c *gin.Cont
 		AccountID:          account.ID,
 		AccountName:        account.Name,
 		UpstreamStatusCode: resp.StatusCode,
+		Headers:            CaptureUpstreamHeaders(resp.Header),
 		UpstreamRequestID:  requestID,
 		Kind:               "http_error",
 		Message:            upstreamMsg,
@@ -1899,7 +1915,7 @@ func sanitizeUpstreamErrorMessage(msg string) string {
 	return sensitiveQueryParamRegex.ReplaceAllString(msg, `$1***`)
 }
 
-func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, account *Account, upstreamStatus int, upstreamRequestID string, body []byte) error {
+func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, account *Account, upstreamStatus int, upstreamRequestID string, body []byte, headers ...http.Header) error {
 	MarkResponseCommitted(c)
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -1917,6 +1933,7 @@ func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, acc
 		AccountID:          account.ID,
 		AccountName:        account.Name,
 		UpstreamStatusCode: upstreamStatus,
+		Headers:            CaptureUpstreamHeaders(firstUpstreamHeader(headers)),
 		UpstreamRequestID:  upstreamRequestID,
 		Kind:               "http_error",
 		Message:            upstreamMsg,
@@ -3201,7 +3218,12 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 		logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d (Vertex service account) shared capacity exhausted, account stays schedulable", account.ID)
 		return
 	}
-	s.rateLimitService.ApplyModelCooldown(ctx, account, model, UpstreamThrottle{StatusCode: statusCode, Headers: headers, Body: body})
+	s.rateLimitService.ApplyModelCooldown(ctx, account, model, UpstreamThrottle{
+		StatusCode:       statusCode,
+		Headers:          headers,
+		Body:             body,
+		ThirdPartyGemini: account.IsGeminiThirdPartyAPIKey(),
+	})
 }
 
 // isVertexSharedCapacity429 strictly distinguishes transient shared capacity exhaustion

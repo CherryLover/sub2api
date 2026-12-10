@@ -768,9 +768,10 @@ func (s *AccountRepoSuite) TestListSchedulableByGroupID_TimeBoundaries_And_Statu
 	// 模型冷却不会让账号整体退出调度（冷却粒度 = 账号 × 模型）。
 	rateLimited := mustCreateAccount(s.T(), s.client, &service.Account{Name: "rl", Schedulable: true})
 	mustBindAccountToGroup(s.T(), s.client, rateLimited.ID, group.ID, 1)
-	s.Require().NoError(s.repo.SetModelCooldown(s.ctx, rateLimited.ID, service.ModelCooldown{
+	_, err := s.repo.SetModelCooldown(s.ctx, rateLimited.ID, service.ModelCooldown{
 		Scope: "claude-sonnet-4-5", Until: now.Add(10 * time.Minute), Reason: service.ModelCooldownReasonUpstream429, StatusCode: 429,
-	}), "SetModelCooldown")
+	})
+	s.Require().NoError(err, "SetModelCooldown")
 
 	s.Require().NoError(s.repo.SetError(s.ctx, overloaded.ID, "boom"), "SetError")
 
@@ -1697,7 +1698,7 @@ func (s *AccountRepoSuite) TestSetModelCooldownWritesEntryAndLastEvent() {
 	until := time.Now().Add(305 * time.Second).UTC().Truncate(time.Second)
 	wait := 305
 
-	s.Require().NoError(s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{
+	kept, err := s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{
 		Scope:             "gpt-5.5",
 		Until:             until,
 		Reason:            "upstream_502_overloaded",
@@ -1705,7 +1706,9 @@ func (s *AccountRepoSuite) TestSetModelCooldownWritesEntryAndLastEvent() {
 		RetryAfterSeconds: &wait,
 		RetryAfterSource:  service.RetryAfterSourceBodyHeadersRetryMs,
 		Message:           "Our servers are currently overloaded.",
-	}))
+	})
+	s.Require().NoError(err)
+	s.Require().Nil(kept)
 
 	got, err := s.repo.GetByID(s.ctx, account.ID)
 	s.Require().NoError(err)
@@ -1735,4 +1738,34 @@ func modelCooldownExtraForRepoTest(until time.Time) map[string]any {
 	return map[string]any{"model_rate_limits": map[string]any{
 		"gpt-5.5": map[string]any{"rate_limit_reset_at": until.UTC().Format(time.RFC3339)},
 	}}
+}
+
+func (s *AccountRepoSuite) TestSetModelCooldownIsMonotonic() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-model-cooldown-monotonic", Schedulable: true})
+	longer := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	shorter := time.Now().Add(5 * time.Second).UTC().Truncate(time.Second)
+
+	kept, err := s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{Scope: "gpt-5.5", Until: longer, Reason: "upstream_429"})
+	s.Require().NoError(err)
+	s.Require().Nil(kept)
+
+	// 本地快照陈旧 / 另一实例：更短的冷却不得缩短库里那条，返回被保留的截止时间。
+	kept, err = s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{Scope: "gpt-5.5", Until: shorter, Reason: "upstream_429"})
+	s.Require().NoError(err)
+	s.Require().NotNil(kept)
+	s.Require().True(longer.Equal(*kept))
+
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	entry := got.Extra["model_rate_limits"].(map[string]any)["gpt-5.5"].(map[string]any)
+	s.Require().Equal(longer.Format(time.RFC3339), entry["rate_limit_reset_at"])
+
+	// 更长的冷却照常写入。
+	evenLonger := longer.Add(time.Hour)
+	kept, err = s.repo.SetModelCooldown(s.ctx, account.ID, service.ModelCooldown{Scope: "gpt-5.5", Until: evenLonger, Reason: "upstream_429"})
+	s.Require().NoError(err)
+	s.Require().Nil(kept)
+
+	_, err = s.repo.SetModelCooldown(s.ctx, 99999999, service.ModelCooldown{Scope: "gpt-5.5", Until: evenLonger})
+	s.Require().ErrorIs(err, service.ErrAccountNotFound)
 }

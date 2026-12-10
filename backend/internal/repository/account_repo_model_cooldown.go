@@ -2,10 +2,13 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -40,36 +43,62 @@ const setModelCooldownSQL = `UPDATE accounts SET
 		true
 	),
 	updated_at = NOW()
-WHERE id = $4 AND deleted_at IS NULL`
+WHERE id = $4 AND deleted_at IS NULL
+	AND COALESCE(extra #>> ARRAY['model_rate_limits', $1, 'rate_limit_reset_at'], '') <= $5::text`
 
-func (r *accountRepository) SetModelCooldown(ctx context.Context, id int64, cooldown service.ModelCooldown) error {
+// readModelCooldownResetSQL 在单调守卫拒绝写入时读出被保留的那条截止时间。
+const readModelCooldownResetSQL = `SELECT COALESCE(extra #>> ARRAY['model_rate_limits', $1, 'rate_limit_reset_at'], '')
+FROM accounts WHERE id = $2 AND deleted_at IS NULL`
+
+// SetModelCooldown 单调写入：库里同 scope 已有更晚（且因此未到期）的截止时间时不写，
+// 返回 kept=被保留的截止时间，并刷新本实例调度快照（本地快照可能比库旧）。
+// rate_limit_reset_at 统一以 UTC RFC3339（...Z）落库，文本比较即时间比较。
+func (r *accountRepository) SetModelCooldown(ctx context.Context, id int64, cooldown service.ModelCooldown) (*time.Time, error) {
 	if strings.TrimSpace(cooldown.Scope) == "" {
-		return nil
+		return nil, nil
 	}
 	now := time.Now().UTC()
 	entry, err := json.Marshal(cooldown.Entry(now))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	event, err := json.Marshal(cooldown.Event(now))
 	if err != nil {
-		return err
+		return nil, err
 	}
+	until := cooldown.Until.UTC().Format(time.RFC3339)
 	client := clientFromContext(ctx, r.client)
-	result, err := client.ExecContext(ctx, setModelCooldownSQL, cooldown.Scope, entry, event, id)
+	result, err := client.ExecContext(ctx, setModelCooldownSQL, cooldown.Scope, entry, event, id, until)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if affected == 0 {
-		return service.ErrAccountNotFound
+		return r.keptModelCooldown(ctx, client, id, cooldown.Scope)
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue model cooldown failed: account=%d err=%v", id, err)
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
-	return nil
+	return nil, nil
+}
+
+// keptModelCooldown 区分"账号不存在"与"被单调守卫拒绝"，后者返回保留的截止时间。
+func (r *accountRepository) keptModelCooldown(ctx context.Context, client *dbent.Client, id int64, scope string) (*time.Time, error) {
+	var raw string
+	if err := scanSingleRow(ctx, client, readModelCooldownResetSQL, []any{scope, id}, &raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrAccountNotFound
+		}
+		return nil, err
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	kept, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+	if err != nil {
+		return nil, nil
+	}
+	return &kept, nil
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
@@ -86,8 +87,11 @@ func (c ModelCooldown) Event(now time.Time) map[string]any {
 
 // ModelCooldownRepository 是写入完整冷却记录的可选仓储接口。
 // 真实仓储实现它；只实现了 SetModelRateLimit 的测试替身自动降级为旧格式写入。
+//
+// 写入必须单调：库里已有一条尚未到期且更晚的冷却时不得缩短它（多实例 / 快照陈旧）。
+// 此时不写，返回被保留的那条截止时间 kept（非 nil）；kept == nil 表示本次已写入。
 type ModelCooldownRepository interface {
-	SetModelCooldown(ctx context.Context, id int64, cooldown ModelCooldown) error
+	SetModelCooldown(ctx context.Context, id int64, cooldown ModelCooldown) (kept *time.Time, err error)
 }
 
 // UpstreamThrottle 描述一次上游节流响应。
@@ -96,20 +100,20 @@ type UpstreamThrottle struct {
 	Headers    http.Header
 	Body       []byte
 	Reason     string // 为空时按状态码推导
+	// ThirdPartyGemini：第三方 Gemini 中转，不套用 AI Studio 每日配额 → PST 午夜的推断。
+	ThirdPartyGemini bool
 }
 
 // ApplyModelCooldown 把一次上游节流落成 (账号, 模型) 级冷却。
-// model 为请求 / 上游模型名，scope 与调度器读取 model_rate_limits 用的 key 一致。
+// scope 由「客户端请求模型」经 Account.modelCooldownScope 推导——与调度器读取
+// model_rate_limits 用的是同一个函数。model 只是兜底：请求上下文里绑定了调度模型
+// （bindModelCooldownRequest）或有路由轨迹时，以它们为准，避免对已改写过的上游模型二次映射。
 // 返回写入（或已存在更长）的冷却；ok=false 表示没有落任何冷却（无模型 / 默认冷却被关闭）。
 func (s *RateLimitService) ApplyModelCooldown(ctx context.Context, account *Account, model string, t UpstreamThrottle) (ModelCooldown, bool) {
 	if s == nil || s.accountRepo == nil || account == nil {
 		return ModelCooldown{}, false
 	}
-	if strings.TrimSpace(model) == "" {
-		// 调用方拿不到模型时退回本请求路由轨迹记录的请求模型。
-		model = RoutingTraceFromContext(ctx).Model()
-	}
-	scope := modelRateLimitKeyForUpstreamModelNotFound(ctx, account, model)
+	scope := account.modelCooldownScope(ctx, modelCooldownRequestModel(ctx, model))
 	if scope == "" {
 		slog.Warn("model_cooldown_skipped_no_model", "account_id", account.ID, "platform", account.Platform, "status_code", t.StatusCode)
 		return ModelCooldown{}, false
@@ -125,16 +129,23 @@ func (s *RateLimitService) ApplyModelCooldown(ctx context.Context, account *Acco
 
 // writeAccountModelCooldown 落库 + 更新账号对象快照 + 记到本请求的路由轨迹。
 // 并发请求可能先写了一条更长的冷却（例如带 7d 窗口的 429），后到的短冷却不得把它缩短：
-// 此时不写库，返回已存在的那条截止时间。
+// 先看本地快照，再由仓储在 SQL 里做同样的单调判定（快照可能陈旧、可能多实例）。
+// 被保留时，返回值与路由轨迹记录的都是那条已存在的冷却（截止时间 + 来源），而不是本次解析结果。
 func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, account *Account, cooldown ModelCooldown, now time.Time) ModelCooldown {
 	if existing := account.modelRateLimitResetAt(cooldown.Scope); existing != nil && !existing.Before(cooldown.Until) {
-		cooldown.Until = *existing
-		recordRoutingModelCooldown(ctx, account, cooldown)
-		return cooldown
+		kept := keptModelCooldown(account, cooldown, *existing)
+		recordRoutingModelCooldown(ctx, account, kept)
+		return kept
 	}
 	if repo != nil {
-		if err := persistModelCooldown(ctx, repo, account.ID, cooldown); err != nil {
+		keptUntil, err := persistModelCooldown(ctx, repo, account.ID, cooldown)
+		if err != nil {
 			slog.Warn("model_cooldown_set_failed", "account_id", account.ID, "model", cooldown.Scope, "error", err)
+		}
+		if keptUntil != nil {
+			kept := keptModelCooldown(account, cooldown, *keptUntil)
+			recordRoutingModelCooldown(ctx, account, kept)
+			return kept
 		}
 	}
 	setAccountModelCooldownSnapshot(account, cooldown, now)
@@ -150,6 +161,36 @@ func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, acco
 	return cooldown
 }
 
+// keptModelCooldown 描述"已存在且更晚、因此被保留"的那条冷却：截止时间与来源都取自它，
+// 本地快照里有完整记录时连原因 / 等待秒数一起沿用；没有时来源记为 existing_cooldown。
+func keptModelCooldown(account *Account, attempted ModelCooldown, until time.Time) ModelCooldown {
+	kept := ModelCooldown{
+		Scope:            attempted.Scope,
+		Until:            until,
+		Reason:           attempted.Reason,
+		StatusCode:       attempted.StatusCode,
+		RetryAfterSource: RetryAfterSourceExistingCooldown,
+	}
+	entry := account.modelRateLimitEntry(attempted.Scope)
+	if entry == nil {
+		return kept
+	}
+	if reason, _ := entry["reason"].(string); reason != "" {
+		kept.Reason = reason
+	}
+	if source, _ := entry["retry_after_source"].(string); source != "" {
+		kept.RetryAfterSource = source
+	}
+	if seconds, ok := entry["retry_after_seconds"].(float64); ok {
+		v := int(seconds)
+		kept.RetryAfterSeconds = &v
+	} else if seconds, ok := entry["retry_after_seconds"].(int); ok {
+		v := seconds
+		kept.RetryAfterSeconds = &v
+	}
+	return kept
+}
+
 // buildModelCooldown 解析等待时间；解析不到时用默认冷却。
 func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Account, scope string, t UpstreamThrottle, now time.Time) (ModelCooldown, bool) {
 	cooldown := ModelCooldown{
@@ -158,7 +199,8 @@ func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Acco
 		StatusCode: t.StatusCode,
 		Message:    modelCooldownMessage(t.Body),
 	}
-	if wait, source, ok := ParseUpstreamRetryAfter(t.StatusCode, t.Headers, t.Body, now); ok {
+	in := retryAfterInput{statusCode: t.StatusCode, headers: t.Headers, payloads: retryAfterPayloads(t.Body), now: now, noGeminiDailyQuota: t.ThirdPartyGemini}
+	if wait, source, ok := parseUpstreamRetryAfter(in); ok {
 		seconds := RetryAfterWholeSeconds(wait)
 		cooldown.RetryAfterSeconds = &seconds
 		cooldown.RetryAfterSource = source
@@ -174,11 +216,11 @@ func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Acco
 	return cooldown, true
 }
 
-func persistModelCooldown(ctx context.Context, repo AccountRepository, accountID int64, cooldown ModelCooldown) error {
+func persistModelCooldown(ctx context.Context, repo AccountRepository, accountID int64, cooldown ModelCooldown) (*time.Time, error) {
 	if full, ok := repo.(ModelCooldownRepository); ok {
 		return full.SetModelCooldown(ctx, accountID, cooldown)
 	}
-	return repo.SetModelRateLimit(ctx, accountID, cooldown.Scope, cooldown.Until, cooldown.Reason)
+	return nil, repo.SetModelRateLimit(ctx, accountID, cooldown.Scope, cooldown.Until, cooldown.Reason)
 }
 
 func modelCooldownReason(t UpstreamThrottle) string {
@@ -299,4 +341,73 @@ func ceilToSecond(t time.Time) time.Time {
 		return truncated.Add(time.Second)
 	}
 	return t
+}
+
+// ── 冷却 scope：写与读共用 ───────────────────────────────────────────────────
+
+type modelCooldownRequestModelKey struct{}
+
+// modelCooldownRequestModelGinKey 让拿不到 ctx 的流内节流路径也能读到调度模型。
+const modelCooldownRequestModelGinKey = "model_cooldown_request_model"
+
+// bindModelCooldownRequest 在转发入口绑定「调度器选号时用的客户端请求模型」。
+// 只绑定第一次（最外层入口为准）；model 为空时原样返回。
+func bindModelCooldownRequest(ctx context.Context, c *gin.Context, model string) context.Context {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c != nil {
+		if _, exists := c.Get(modelCooldownRequestModelGinKey); !exists {
+			c.Set(modelCooldownRequestModelGinKey, model)
+		}
+	}
+	if existing, _ := ctx.Value(modelCooldownRequestModelKey{}).(string); existing != "" {
+		return ctx
+	}
+	return context.WithValue(ctx, modelCooldownRequestModelKey{}, model)
+}
+
+// bindModelCooldownRequestFromBody 从 JSON 请求体的 model 字段绑定调度模型。
+func bindModelCooldownRequestFromBody(ctx context.Context, c *gin.Context, body []byte) context.Context {
+	return bindModelCooldownRequest(ctx, c, gjson.GetBytes(body, "model").String())
+}
+
+// modelCooldownRequestModel 返回写冷却时该用的请求模型：入口绑定的调度模型 >
+// 路由轨迹的请求模型 > 调用方给的兜底模型。
+func modelCooldownRequestModel(ctx context.Context, fallback string) string {
+	if ctx != nil {
+		if model, _ := ctx.Value(modelCooldownRequestModelKey{}).(string); model != "" {
+			return model
+		}
+	}
+	if model := strings.TrimSpace(RoutingTraceFromContext(ctx).Model()); model != "" {
+		return model
+	}
+	return strings.TrimSpace(fallback)
+}
+
+// modelCooldownRequestModelFromGin 是 modelCooldownRequestModel 的 gin 版本。
+func modelCooldownRequestModelFromGin(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if v, ok := c.Get(modelCooldownRequestModelGinKey); ok {
+		if model, _ := v.(string); model != "" {
+			return model
+		}
+	}
+	if c.Request != nil {
+		return modelCooldownRequestModel(c.Request.Context(), "")
+	}
+	return ""
+}
+
+// UpstreamGaveRetryAfter 报告上游这次失败是否给出了明确的等待时间（产品规则 4：有等待就换号）。
+func UpstreamGaveRetryAfter(statusCode int, headers http.Header, body []byte) bool {
+	_, _, ok := ParseUpstreamRetryAfter(statusCode, headers, body, time.Now())
+	return ok
 }
