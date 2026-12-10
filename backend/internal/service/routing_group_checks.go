@@ -88,6 +88,16 @@ func routingModelCooldownAt(ctx context.Context, a *Account, model string, block
 	return routingModelBlockCooldown(blocks, append(slices.Clip(scopes), model))
 }
 
+// routingModelScopes is every key a model-scoped record of a may use for
+// model: the cooldown scopes (modelCooldownScope + family keys) plus the
+// model itself. 诊断侧所有模型级比对都走它，与写入/调度同源。
+func routingModelScopes(ctx context.Context, a *Account, model string) []string {
+	if a == nil || model == "" {
+		return nil
+	}
+	return append(slices.Clip(a.modelRateLimitKeysForRequest(ctx, model)), model)
+}
+
 // parseRoutingModelCooldown reads one model_rate_limits entry (old or new
 // shape); nil unless it was active at at.
 func parseRoutingModelCooldown(entry map[string]any, at time.Time) *routingModelCooldown {

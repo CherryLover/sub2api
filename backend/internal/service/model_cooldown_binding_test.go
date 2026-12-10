@@ -207,3 +207,21 @@ func TestRoutingDiagnosisSnapshotModel_PrefersSchedulingModel(t *testing.T) {
 		require.Equal(t, "client-model", bare.snapshotModel())
 	}
 }
+
+func TestRoutingNotInPoolVerdict_ModelScopedBlockMatchesByScope(t *testing.T) {
+	until := time.Now().Add(time.Minute)
+	a := routingSnapshotActive(9805)
+	a.Platform = PlatformGrok
+	a.Credentials = map[string]any{"model_mapping": map[string]any{"client-grok": "grok-4.6"}}
+	member := routingSnapshotMember(a, AccountSchedulingBlock{Source: AccountSchedulingBlockGrokModelQuota, Model: "grok-4.6", Until: &until})
+	x := routingGroupIndex{model: "client-grok"}
+
+	v := x.notInPoolVerdict(context.Background(), member, nil)
+	require.Equal(t, "grok_model_quota_block", v.reason, "封锁按映射后的 scope 记账，请求模型经映射后必须命中")
+	require.NotNil(t, v.recoverAt)
+
+	// 其它模型的封锁不影响本次判定。
+	x.model = "grok-other"
+	v = x.notInPoolVerdict(context.Background(), member, nil)
+	require.NotEqual(t, "grok_model_quota_block", v.reason)
+}
