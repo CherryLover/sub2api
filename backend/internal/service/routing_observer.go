@@ -128,13 +128,19 @@ type RoutingAttempt struct {
 	// UpstreamMessage is the upstream error text, truncated to
 	// RoutingAttemptMessageMaxLen bytes.
 	UpstreamMessage string `json:"upstream_message,omitempty"`
-	// RetryAfterSeconds / RetryAfterSource: the upstream wait parsed from the
-	// failed response (nil when upstream gave none and the default was used).
+	// RetryAfterSeconds / RetryAfterSource: the upstream-SUGGESTED wait parsed
+	// from the failed response (nil when upstream gave none). Recorded even
+	// when not applied (overloaded → default cooldown).
 	RetryAfterSeconds *int   `json:"retry_after_seconds,omitempty"`
 	RetryAfterSource  string `json:"retry_after_source,omitempty"`
-	// CooldownModel / CooldownUntil: the (account, model) cooldown this failure wrote.
-	CooldownModel string     `json:"cooldown_model,omitempty"`
-	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	// RetryAfterApplied: true when the cooldown used the upstream wait (429),
+	// false when the default cooldown was applied; nil when unknown.
+	RetryAfterApplied *bool `json:"retry_after_applied,omitempty"`
+	// CooldownModel / CooldownUntil / CooldownSeconds: the (account, model)
+	// cooldown in effect after this failure and its length.
+	CooldownModel   string     `json:"cooldown_model,omitempty"`
+	CooldownUntil   *time.Time `json:"cooldown_until,omitempty"`
+	CooldownSeconds int        `json:"cooldown_seconds,omitempty"`
 	// UpstreamHeaders is the full redacted upstream response header set
 	// (lower-cased keys, see CaptureUpstreamHeaders). Diagnosis only.
 	UpstreamHeaders map[string]string `json:"upstream_headers,omitempty"`

@@ -1018,3 +1018,52 @@ func TestHandleFailoverError_EmptyStreamDoesNotSwitchAccount(t *testing.T) {
 	require.NotContains(t, fs.FailedAccountIDs, int64(100))
 	require.Empty(t, mock.calls)
 }
+
+// ---------------------------------------------------------------------------
+// HandleFailoverError — 过载 vs 429：上游等待只在 429 类上禁止同账号重试
+// ---------------------------------------------------------------------------
+
+// 2026-12 线上事故：502 server_is_overloaded 内嵌 retry-after=305。过载的等待只记录不采用，
+// 同账号重试次数与 #86 之前一致（retryLimit 次），用尽后才切号。
+func TestHandleFailoverError_OverloadedWithRetryAfterStillRetriesSameAccount(t *testing.T) {
+	mock := &mockTempUnscheduler{}
+	fs := NewFailoverState(3, false)
+	err := &service.UpstreamFailoverError{
+		StatusCode:             http.StatusBadGateway,
+		ResponseBody:           []byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after\":\"305\"}}}\n\n"),
+		RetryableOnSameAccount: true,
+		RequestScopedTransient: true,
+		SameAccountRetryDelay:  time.Millisecond,
+	}
+	require.True(t, err.AllowsSameAccountRetry())
+
+	for i := 1; i <= maxSameAccountRetries; i++ {
+		action := fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err)
+		require.Equal(t, FailoverContinue, action)
+		require.Equal(t, i, fs.SameAccountRetryCount[100])
+		require.Zero(t, fs.SwitchCount)
+	}
+
+	action := fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err)
+	require.Equal(t, FailoverContinue, action)
+	require.Equal(t, 1, fs.SwitchCount, "same-account budget exhausted → switch")
+	require.Contains(t, fs.FailedAccountIDs, int64(100))
+}
+
+// 429 带 Retry-After：(账号, 模型) 已按上游等待冷却，立即切号，不原地重试。
+func TestHandleFailoverError_429WithRetryAfterSwitchesImmediately(t *testing.T) {
+	mock := &mockTempUnscheduler{}
+	fs := NewFailoverState(3, false)
+	err := &service.UpstreamFailoverError{
+		StatusCode:             http.StatusTooManyRequests,
+		ResponseHeaders:        http.Header{"Retry-After": []string{"30"}},
+		RetryableOnSameAccount: true,
+	}
+	require.False(t, err.AllowsSameAccountRetry())
+
+	action := fs.HandleFailoverError(context.Background(), mock, 100, "openai", maxSameAccountRetries, err)
+	require.Equal(t, FailoverContinue, action)
+	require.Zero(t, fs.SameAccountRetryCount[100])
+	require.Equal(t, 1, fs.SwitchCount)
+	require.Empty(t, mock.calls, "throttle with an upstream wait is model-cooled, not temp-unscheduled")
+}

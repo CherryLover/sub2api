@@ -83,7 +83,11 @@ func TestAntigravityCooldownWriter_IsMonotonic(t *testing.T) {
 		prefix: "[t]", modelName: "claude-sonnet-4-5", statusCode: http.StatusTooManyRequests,
 		headers: http.Header{"Retry-After": {"5"}},
 	}))
-	require.Empty(t, repo.cooldowns, "更短的冷却不得写库")
+	// 仍会调用仓储：同一条 SQL 由单调守卫保留更长冷却，只记 model_throttle_last 事件。
+	require.Len(t, repo.cooldowns, 1)
+	require.False(t, repo.cooldowns[0].Until.After(longer))
+	_, recorded := account.Extra[modelThrottleLastKey].(map[string]any)["claude-sonnet-4-5"]
+	require.True(t, recorded, "节流事件照记")
 	reset := account.modelRateLimitResetAt("claude-sonnet-4-5")
 	require.NotNil(t, reset)
 	require.True(t, longer.Equal(*reset), "快照保留更长的那条")
