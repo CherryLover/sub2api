@@ -126,9 +126,18 @@ func routingModelBlockCooldown(blocks []AccountSchedulingBlock, model string) *r
 	return nil
 }
 
+// routingCandidateCooldown is the scheduler's own model_rate_limited verdict
+// for an in-pool candidate, used when extra carries no matching entry.
+func routingCandidateCooldown(c RoutingCandidate, inPool bool) *routingModelCooldown {
+	if !inPool || c.Reason != OpsNoAccountReasonModelRateLimited || c.RecoverAt == nil {
+		return nil
+	}
+	return &routingModelCooldown{until: c.RecoverAt.UTC(), reason: OpsNoAccountReasonModelRateLimited}
+}
+
 // routingAccountChecks answers the checklist for one member row.
 func routingAccountChecks(m routingGroupMember, row RoutingGroupAccount, model string, cooling bool) *RoutingAccountChecks {
-	statusOK, quotaOK := true, true
+	statusOK, quotaOK := m.account.IsActive() && m.account.Schedulable, true
 	for _, b := range m.scheduling.Blocks {
 		_, modelScoped := modelScopedSchedulingBlockSources[b.Source]
 		switch {

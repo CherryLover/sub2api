@@ -197,6 +197,10 @@ func (x routingGroupIndex) describe(ctx context.Context, m routingGroupMember) R
 	a := m.account
 	stage := x.stageOf(a.ID)
 	cooldown := routingModelCooldownAt(ctx, a, x.model, m.scheduling.Blocks, x.at)
+	if cooldown == nil {
+		c, inPool := x.candidates[a.ID]
+		cooldown = routingCandidateCooldown(c, inPool)
+	}
 	verdict := x.verdictOf(m, stage, cooldown)
 	row := RoutingGroupAccount{
 		AccountID:    a.ID,
