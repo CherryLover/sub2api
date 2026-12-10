@@ -40,6 +40,16 @@ describe('cooldownText', () => {
   it('labels the upstream error by status kind', () => {
     expect(throttleReasonLabel(t, { reason: 'upstream_529_overloaded' })).toBe('上游 529 过载')
     expect(throttleReasonLabel(t, { status_code: 500 })).toBe('上游 500')
+    // 普通 503（未标 overloaded）不叫过载，但同样只记录上游建议
+    expect(
+      cooldownSummary(t, {
+        status_code: 503,
+        retry_after_seconds: 120,
+        retry_after_source: 'header:retry-after',
+        retry_after_applied: false,
+        cooldown_seconds: 5
+      })
+    ).toBe('上游 503 · 上游建议 120s（未采用） · 实际冷却 5s')
     expect(throttleReasonLabel(t, { reason: 'manual' })).toBe('manual')
     expect(throttleReasonLabel(t, null)).toBe('')
   })

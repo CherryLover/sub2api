@@ -45,10 +45,13 @@ describe('modelCooldown', () => {
     expect(cooldownStatusCode(null)).toBeNull()
   })
 
-  it('classifies 429 as rate limit and 502/503/529 as overload', () => {
+  it('classifies 429 as rate limit, 529 / *_overloaded as overload, plain 5xx as other', () => {
     expect(throttleKind({ status_code: 429 })).toBe('rate_limit')
     expect(throttleKind({ reason: 'upstream_502_overloaded' })).toBe('overload')
     expect(throttleKind({ status_code: 529 })).toBe('overload')
+    expect(throttleKind({ status_code: 503, reason: 'upstream_503_overloaded' })).toBe('overload')
+    expect(throttleKind({ status_code: 503 })).toBe('other')
+    expect(throttleKind({ status_code: 502, reason: 'upstream_502' })).toBe('other')
     expect(throttleKind({ status_code: 500 })).toBe('other')
     expect(throttleKind({})).toBe('other')
   })
