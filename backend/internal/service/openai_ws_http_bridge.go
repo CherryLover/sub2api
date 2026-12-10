@@ -392,6 +392,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if writeClientMessage == nil {
 		return nil, errors.New("client websocket writer is nil")
 	}
+	// WS 多轮：每轮客户端模型（渠道映射前，与调度器同源）是本轮冷却 scope 的权威来源，
+	// 覆盖连接级（ctx 与 gin）绑定与只记得首轮模型的路由轨迹。
+	ctx = BindModelCooldownRequestModel(ctx, c, originalModel)
 	responseModelObserver := &upstreamResponseModelObserver{}
 
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
