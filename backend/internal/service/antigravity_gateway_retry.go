@@ -1288,12 +1288,14 @@ func (s *AntigravityGatewayService) writeAntigravityCooldown(ctx context.Context
 	}
 	now := time.Now()
 	wait, source, parsed := ParseUpstreamRetryAfter(w.statusCode, w.headers, w.body, now)
-	// 只有 429 采用上游等待；过载（529 / overloaded 信号）冷却用共享的默认冷却，
-	// 其余（如 503 容量耗尽）用调用方给的兜底时长。
-	apply := parsed && UpstreamHonorsRetryAfter(w.statusCode, w.body)
+	// 只有 429 采用上游等待（解析不到时用调用方给的兜底，如 RetryInfo 推出的 retryDelay）；
+	// 其余（503 RATE_LIMIT_EXCEEDED / 容量耗尽 / 过载 / 5xx）一律共享的默认冷却，
+	// 调用方给的兜底同样来自上游等待，不采用。
+	honors := UpstreamHonorsRetryAfter(w.statusCode, w.body)
+	apply := parsed && honors
 	fallback := w.fallbackWait
-	if IsUpstreamOverloaded(w.statusCode, w.body) {
-		fallback = s.overloadCooldown(ctx, account)
+	if !honors {
+		fallback = s.defaultModelCooldown(ctx, account)
 	}
 	if fallback <= 0 {
 		fallback = s.getDefaultRateLimitDuration()
@@ -1324,9 +1326,9 @@ func (s *AntigravityGatewayService) writeAntigravityCooldown(ctx context.Context
 	return true
 }
 
-// overloadCooldown 返回过载冷却时长：共享的默认冷却（设置里的 429 兜底冷却，默认 5s）；
+// defaultModelCooldown 返回非 429 冷却时长：共享的默认冷却（设置里的 429 兜底冷却，默认 5s）；
 // 没有 RateLimitService 或默认冷却被关闭时返回 0，由调用方退回 Antigravity 自己的默认值。
-func (s *AntigravityGatewayService) overloadCooldown(ctx context.Context, account *Account) time.Duration {
+func (s *AntigravityGatewayService) defaultModelCooldown(ctx context.Context, account *Account) time.Duration {
 	if s == nil || s.rateLimitService == nil {
 		return 0
 	}

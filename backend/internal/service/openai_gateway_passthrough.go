@@ -1495,6 +1495,7 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverError(
 		ResponseHeaders:        headers,
 		RetryableOnSameAccount: openAIStreamFailedEventRetryableOnSameAccount(account, payload, message),
 		RequestScopedTransient: isOpenAIUpstreamCapacityShedEvent(payload),
+		Overloaded:             isOpenAIUpstreamCapacityShedEvent(payload),
 	}
 	// 流内的节流事件（server_is_overloaded / rate_limit_exceeded，常内嵌 error.headers.retry-after）
 	// 同样只冷却本次 (账号, 模型)。429 类上游给了等待时间时不在同账号原地重试，立即换号；

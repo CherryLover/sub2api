@@ -582,6 +582,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 调度轨迹：记录候选账号、每次上游尝试，并推送实时路由事件。
 	routingTrace := startRoutingTrace(c, apiKey, reqModel)
 	defer finishRoutingTrace(c, routingTrace)
+	finishCooldownDeferral := beginModelCooldownDeferral(c)
+	defer finishCooldownDeferral()
 
 	for {
 		// Streaming Forward intentionally detaches the upstream request so usage can
@@ -850,6 +852,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
+					flushModelCooldownDeferral(c) // 换号：落下延迟的非 429 冷却
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
@@ -1288,6 +1291,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	// 调度轨迹：记录候选账号、每次上游尝试，并推送实时路由事件。
 	routingTrace := startRoutingTrace(c, apiKey, reqModel)
 	defer finishRoutingTrace(c, routingTrace)
+	finishCooldownDeferral := beginModelCooldownDeferral(c)
+	defer finishCooldownDeferral()
 
 	for {
 		if failoverClientGone(c) {
@@ -1497,6 +1502,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						}
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
+					flushModelCooldownDeferral(c) // 换号：落下延迟的非 429 冷却
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
@@ -2268,6 +2274,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return false
 		}
 		h.gatewayService.RecordOpenAIAccountSwitch()
+		flushModelCooldownDeferral(c) // 换号：落下延迟的非 429 冷却
 		failedAccountIDs[account.ID] = struct{}{}
 		lastFailoverErr = failoverErr
 		if switchCount >= maxAccountSwitches {
