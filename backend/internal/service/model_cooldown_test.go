@@ -125,8 +125,122 @@ func TestModelCooldown_DoesNotShortenLongerExistingCooldown(t *testing.T) {
 	cooldown, ok := svc.ApplyModelCooldown(context.Background(), account, "gpt-5.5", UpstreamThrottle{StatusCode: http.StatusTooManyRequests})
 
 	require.True(t, ok)
-	require.Empty(t, repo.cooldowns, "a shorter default must not overwrite a longer cooldown")
 	require.WithinDuration(t, longer, cooldown.Until, time.Second)
+	require.WithinDuration(t, longer, *account.modelRateLimitResetAt("gpt-5.5"), time.Second, "snapshot keeps the longer cooldown")
+	// 仓储仍被调用一次：SQL 守卫保留更长冷却，只记 model_throttle_last。
+	require.Len(t, repo.cooldowns, 1)
+}
+
+// 429 已冷却 60s 后撞上过载：5s 默认冷却不得缩短 429 那条，但 model_throttle_last 要更新为本次过载事件。
+func TestModelCooldown_OverloadAfterActive429KeepsLongerButRecordsThrottle(t *testing.T) {
+	svc, _ := newModelCooldownTestService()
+	account := &Account{ID: 35, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	headers := http.Header{}
+	headers.Set("Retry-After", "60")
+	first, ok := svc.ApplyModelCooldown(context.Background(), account, "gpt-5.5", UpstreamThrottle{StatusCode: http.StatusTooManyRequests, Headers: headers})
+	require.True(t, ok)
+	require.True(t, first.RetryAfterApplied)
+	require.Equal(t, 60, first.CooldownSeconds)
+
+	body := []byte(`{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded.","headers":{"retry-after":"305"}}}`)
+	got, ok := svc.ApplyModelCooldown(context.Background(), account, "gpt-5.5", UpstreamThrottle{StatusCode: http.StatusBadGateway, Body: body})
+
+	require.True(t, ok)
+	require.True(t, first.Until.Equal(got.Until), "overload default must not shorten the active 429 cooldown")
+	require.True(t, first.Until.Equal(*account.modelRateLimitResetAt("gpt-5.5")))
+	require.False(t, got.RetryAfterApplied)
+	require.Equal(t, 305, *got.RetryAfterSeconds)
+
+	entry := account.modelRateLimitEntry("gpt-5.5")
+	require.Equal(t, ModelCooldownReasonUpstream429, entry["reason"], "active cooldown entry is still the 429 one")
+	event := account.Extra[lastCooldownEventKey].(map[string]any)
+	require.Equal(t, ModelCooldownReasonUpstream429, event["reason"], "last_cooldown_event tracks applied cooldowns only")
+
+	last := account.Extra[modelThrottleLastKey].(map[string]any)["gpt-5.5"].(map[string]any)
+	require.Equal(t, "upstream_502_overloaded", last["reason"])
+	require.Equal(t, 305, last["retry_after_seconds"])
+	require.Equal(t, false, last["retry_after_applied"])
+	require.Equal(t, defaultRateLimit429CooldownSeconds, last["cooldown_seconds"])
+}
+
+// 过载 502（SSE 体内嵌 retry-after=305）：冷却默认 5s，上游建议 305 只记录不采用。
+func TestModelCooldown_Overloaded502UsesDefaultAndRecordsUpstreamWait(t *testing.T) {
+	svc, repo := newModelCooldownTestService()
+	account := &Account{ID: 36, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	body := []byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Our servers are currently overloaded.\",\"headers\":{\"retry-after\":\"305\"}}}\n\n")
+
+	before := time.Now()
+	svc.HandleUpstreamError(context.Background(), account, http.StatusBadGateway, http.Header{}, body, "gpt-5.5")
+
+	require.Len(t, repo.cooldowns, 1)
+	got := repo.cooldowns[0]
+	require.Equal(t, "upstream_502_overloaded", got.Reason)
+	require.Equal(t, defaultRateLimit429CooldownSeconds, got.CooldownSeconds)
+	require.WithinDuration(t, before.Add(defaultRateLimit429CooldownSeconds*time.Second), got.Until, 2*time.Second)
+	require.NotNil(t, got.RetryAfterSeconds)
+	require.Equal(t, 305, *got.RetryAfterSeconds)
+	require.Equal(t, RetryAfterSourceBodyHeadersRetryAfter, got.RetryAfterSource)
+	require.False(t, got.RetryAfterApplied)
+
+	entry := got.Entry(before)
+	require.Equal(t, defaultRateLimit429CooldownSeconds, entry["cooldown_seconds"])
+	require.Equal(t, 305, entry["retry_after_seconds"])
+	require.Equal(t, false, entry["retry_after_applied"])
+
+	failoverErr := &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: body, RetryableOnSameAccount: true}
+	require.True(t, failoverErr.AllowsSameAccountRetry(), "overloaded: same-account retry as before #86")
+}
+
+// 429 带 Retry-After=30：冷却 30s、applied=true，且不在同账号原地重试。
+func TestModelCooldown_429RetryAfterIsAppliedAndSwitches(t *testing.T) {
+	svc, repo := newModelCooldownTestService()
+	account := &Account{ID: 37, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	headers := http.Header{}
+	headers.Set("Retry-After", "30")
+
+	before := time.Now()
+	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, "gpt-5.5")
+
+	require.Len(t, repo.cooldowns, 1)
+	got := repo.cooldowns[0]
+	require.Equal(t, 30, got.CooldownSeconds)
+	require.Equal(t, 30, *got.RetryAfterSeconds)
+	require.True(t, got.RetryAfterApplied)
+	require.WithinDuration(t, before.Add(30*time.Second), got.Until, 2*time.Second)
+
+	failoverErr := &UpstreamFailoverError{StatusCode: http.StatusTooManyRequests, ResponseHeaders: headers, RetryableOnSameAccount: true}
+	require.False(t, failoverErr.AllowsSameAccountRetry())
+}
+
+// 没有上游等待：retry_after_seconds 为 null，applied=false，冷却=默认。
+func TestModelCooldown_EntryWithoutUpstreamWaitHasNullRetryAfter(t *testing.T) {
+	now := time.Now()
+	c := ModelCooldown{Scope: "gpt-5.5", Reason: ModelCooldownReasonUpstream429}.withTiming(now, 0, "", false, false, 5*time.Second)
+	entry := c.Entry(now)
+	v, present := entry["retry_after_seconds"]
+	require.True(t, present)
+	require.Nil(t, v)
+	require.Equal(t, RetryAfterSourceDefault, entry["retry_after_source"])
+	require.Equal(t, false, entry["retry_after_applied"])
+	require.Equal(t, 5, entry["cooldown_seconds"])
+}
+
+func TestWithModelThrottleLast_PrunesEventsOlderThan24h(t *testing.T) {
+	now := time.Now()
+	old := map[string]any{
+		"stale":  map[string]any{"rate_limited_at": now.Add(-25 * time.Hour).UTC().Format(time.RFC3339)},
+		"recent": map[string]any{"rate_limited_at": now.Add(-23 * time.Hour).UTC().Format(time.RFC3339)},
+		"junk":   "not-an-object",
+	}
+	c := ModelCooldown{Scope: "gpt-5.5", Reason: ModelCooldownReasonUpstream429}.withTiming(now, 0, "", false, false, 5*time.Second)
+
+	got := withModelThrottleLast(old, c, now)
+
+	require.Contains(t, got, "recent")
+	require.Contains(t, got, "gpt-5.5")
+	require.NotContains(t, got, "stale")
+	require.NotContains(t, got, "junk")
+	require.Len(t, old, 3, "copy-on-write: the input map is untouched")
 }
 
 func TestModelCooldown_UsesMappedModelScope(t *testing.T) {
@@ -188,12 +302,33 @@ func TestModelCooldown_FallsBackToRoutingTraceModelAndNotesAttempt(t *testing.T)
 }
 
 func TestUpstreamFailoverError_AllowsSameAccountRetry(t *testing.T) {
-	withWait := &UpstreamFailoverError{
+	overloadedWithWait := &UpstreamFailoverError{
 		StatusCode:             http.StatusBadGateway,
 		RetryableOnSameAccount: true,
 		ResponseBody:           []byte(`{"error":{"code":"server_is_overloaded","headers":{"retry-after":"305"}}}`),
 	}
-	require.False(t, withWait.AllowsSameAccountRetry(), "upstream wait given → switch account")
+	require.True(t, overloadedWithWait.AllowsSameAccountRetry(), "overloaded: upstream wait is recorded, not applied")
+
+	anthropic529 := &UpstreamFailoverError{
+		StatusCode:             529,
+		RetryableOnSameAccount: true,
+		ResponseHeaders:        http.Header{"Retry-After": []string{"60"}},
+	}
+	require.True(t, anthropic529.AllowsSameAccountRetry())
+
+	withWait := &UpstreamFailoverError{
+		StatusCode:             http.StatusTooManyRequests,
+		RetryableOnSameAccount: true,
+		ResponseHeaders:        http.Header{"Retry-After": []string{"30"}},
+	}
+	require.False(t, withWait.AllowsSameAccountRetry(), "429 with upstream wait → switch account")
+
+	plain5xxWithWait := &UpstreamFailoverError{
+		StatusCode:             http.StatusServiceUnavailable,
+		RetryableOnSameAccount: true,
+		ResponseHeaders:        http.Header{"Retry-After": []string{"30"}},
+	}
+	require.False(t, plain5xxWithWait.AllowsSameAccountRetry(), "non-overloaded 5xx with upstream wait → switch account")
 
 	withoutWait := &UpstreamFailoverError{StatusCode: http.StatusBadGateway, RetryableOnSameAccount: true}
 	require.True(t, withoutWait.AllowsSameAccountRetry())

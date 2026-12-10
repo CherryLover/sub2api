@@ -1691,17 +1691,13 @@ func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *
 	resetAt = normalizeGrokRateLimitResetAt(resetAt, now)
 	stateCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
+	// 429：解析到上游等待就采用（resetAt 即上游等待），否则 resetAt 本身就是默认冷却。
+	parsed := source != RetryAfterSourceDefault
 	cooldown := ModelCooldown{
-		Scope:            scope,
-		Until:            ceilToSecond(resetAt),
-		Reason:           ModelCooldownReasonUpstream429,
-		StatusCode:       http.StatusTooManyRequests,
-		RetryAfterSource: source,
-	}
-	if source != RetryAfterSourceDefault {
-		seconds := RetryAfterWholeSeconds(resetAt.Sub(now))
-		cooldown.RetryAfterSeconds = &seconds
-	}
+		Scope:      scope,
+		Reason:     ModelCooldownReasonUpstream429,
+		StatusCode: http.StatusTooManyRequests,
+	}.withTiming(now, resetAt.Sub(now), source, parsed, parsed, resetAt.Sub(now))
 	writeAccountModelCooldown(stateCtx, repo, account, cooldown, now)
 }
 

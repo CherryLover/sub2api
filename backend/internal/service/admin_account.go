@@ -124,6 +124,7 @@ var duplicateAccountDiscardedExtraKeys = map[string]struct{}{
 	"openai_rate_limit_source":               {}, // legacy (account-level rate limit era)
 	"openai_rate_limit_source_reset_at":      {}, // legacy (account-level rate limit era)
 	lastCooldownEventKey:                     {},
+	modelThrottleLastKey:                     {},
 	"openai_responses_supported":             {},
 	"openai_compact_supported":               {},
 	"openai_compact_checked_at":              {},

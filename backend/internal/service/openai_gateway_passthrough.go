@@ -1497,7 +1497,8 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverError(
 		RequestScopedTransient: isOpenAIUpstreamCapacityShedEvent(payload),
 	}
 	// 流内的节流事件（server_is_overloaded / rate_limit_exceeded，常内嵌 error.headers.retry-after）
-	// 同样只冷却本次 (账号, 模型)。上游给了等待时间时不在同账号原地重试，立即换号。
+	// 同样只冷却本次 (账号, 模型)。429 类上游给了等待时间时不在同账号原地重试，立即换号；
+	// 过载（server_is_overloaded / slow_down）冷却默认时长，同账号重试照旧。
 	if s.applyOpenAIStreamThrottleCooldown(c, account, statusCode, payload) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
@@ -1505,20 +1506,21 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverError(
 	return failoverErr
 }
 
-// applyOpenAIStreamThrottleCooldown 对流内节流事件写模型级冷却；返回上游是否给出了等待时间。
+// applyOpenAIStreamThrottleCooldown 对流内节流事件写模型级冷却；返回是否必须换号
+// （UpstreamRequiresAccountSwitch：上游给了等待时间且不是过载）。
 // 模型取自本请求路由轨迹（请求模型 → 账号映射），与调度器读取冷却的 key 一致。
 func (s *OpenAIGatewayService) applyOpenAIStreamThrottleCooldown(c *gin.Context, account *Account, statusCode int, payload []byte) bool {
 	if account == nil || len(payload) == 0 || !IsUpstreamThrottle(statusCode, nil, payload) {
 		return false
 	}
-	_, _, hasWait := ParseUpstreamRetryAfter(statusCode, nil, payload, time.Now())
+	mustSwitch := UpstreamRequiresAccountSwitch(statusCode, nil, payload)
 	if s == nil || s.rateLimitService == nil || c == nil || c.Request == nil {
-		return hasWait
+		return mustSwitch
 	}
 	ctx, cancel := openAIAccountStateContext(c.Request.Context())
 	defer cancel()
 	s.rateLimitService.ApplyModelCooldown(ctx, account, modelCooldownRequestModelFromGin(c), UpstreamThrottle{StatusCode: statusCode, Body: payload})
-	return hasWait
+	return mustSwitch
 }
 
 func (s *OpenAIGatewayService) nonStreamingTerminalFailureFailover(

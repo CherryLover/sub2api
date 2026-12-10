@@ -948,8 +948,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				// Mark as rate-limited early so concurrent requests avoid this account.
 				s.handleGeminiUpstreamError(ctx, account, mappedModel, resp.StatusCode, resp.Header, respBody)
 			}
-			// 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，直接交给 failover 换号。
-			if attempt < geminiMaxRetries && !UpstreamGaveRetryAfter(resp.StatusCode, resp.Header, respBody) {
+			// 上游给了等待时间（过载除外）：该 (账号, 模型) 已按它冷却，不在同账号原地重试，直接交给 failover 换号。
+			if attempt < geminiMaxRetries && !UpstreamRequiresAccountSwitch(resp.StatusCode, resp.Header, respBody) {
 				upstreamReqID := resp.Header.Get(requestIDHeader)
 				if upstreamReqID == "" {
 					upstreamReqID = resp.Header.Get("x-goog-request-id")
@@ -1468,8 +1468,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			if resp.StatusCode == 429 {
 				s.handleGeminiUpstreamError(ctx, account, mappedModel, resp.StatusCode, resp.Header, respBody)
 			}
-			// 上游给了等待时间：该 (账号, 模型) 已按它冷却，不在同账号原地重试，直接交给 failover 换号。
-			if attempt < geminiMaxRetries && !UpstreamGaveRetryAfter(resp.StatusCode, resp.Header, respBody) {
+			// 上游给了等待时间（过载除外）：该 (账号, 模型) 已按它冷却，不在同账号原地重试，直接交给 failover 换号。
+			if attempt < geminiMaxRetries && !UpstreamRequiresAccountSwitch(resp.StatusCode, resp.Header, respBody) {
 				upstreamReqID := resp.Header.Get(requestIDHeader)
 				if upstreamReqID == "" {
 					upstreamReqID = resp.Header.Get("x-goog-request-id")

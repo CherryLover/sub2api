@@ -31,8 +31,10 @@ type RoutingAttemptFailure struct {
 	Kind              string
 	Message           string
 	CooldownUntil     *time.Time
-	RetryAfterSeconds *int
+	CooldownSeconds   int  // effective cooldown length (0 = unknown / none written)
+	RetryAfterSeconds *int // upstream-suggested wait, applied or not
 	RetryAfterSource  string
+	RetryAfterApplied *bool             // nil = unknown; false = default cooldown used (overloaded / no wait)
 	Headers           map[string]string // already redacted (CaptureUpstreamHeaders)
 }
 
@@ -79,9 +81,12 @@ func (t *RoutingTrace) FailAttempt(f RoutingAttemptFailure) {
 	t.cooldownNote = nil
 	if note != nil && note.accountID == accountID {
 		until := note.cooldown.Until
+		applied := note.cooldown.RetryAfterApplied
 		f.CooldownUntil = &until
+		f.CooldownSeconds = note.cooldown.CooldownSeconds
 		f.RetryAfterSeconds = note.cooldown.RetryAfterSeconds
 		f.RetryAfterSource = note.cooldown.RetryAfterSource
+		f.RetryAfterApplied = &applied
 	}
 	t.endAttemptLocked(f.StatusCode, true, f.CooldownUntil)
 	last := &t.attempts[len(t.attempts)-1]
@@ -89,6 +94,8 @@ func (t *RoutingTrace) FailAttempt(f RoutingAttemptFailure) {
 	last.UpstreamMessage = truncateRoutingText(f.Message, RoutingAttemptMessageMaxLen)
 	last.RetryAfterSeconds = f.RetryAfterSeconds
 	last.RetryAfterSource = f.RetryAfterSource
+	last.RetryAfterApplied = f.RetryAfterApplied
+	last.CooldownSeconds = f.CooldownSeconds
 	last.CooldownUntil = f.CooldownUntil
 	last.UpstreamHeaders = f.Headers
 	if note != nil && note.accountID == accountID {

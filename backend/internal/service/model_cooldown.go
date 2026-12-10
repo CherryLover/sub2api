@@ -20,16 +20,18 @@ import (
 //  1. 冷却粒度 = (账号, 模型)。429 / 502·503 overloaded / 529 等任何上游节流信号，
 //     只冷却"这个账号上的这个模型"；同账号的其它模型照常可调度。
 //     账号级限流（accounts.rate_limit_reset_at / overload_until）在所有平台上都已废弃。
-//  2. 冷却时长：能解析出上游等待时间就原样采用；否则用默认冷却（5s，可在设置里调）。
+//  2. 冷却时长：429 类能解析出上游等待时间就原样采用；否则用默认冷却（5s，可在设置里调）。
+//     过载（529 / overloaded 信号）一律默认冷却，上游等待只记录不采用（见 model_cooldown_policy.go）。
 //  3. 账号状态 / 额度类（401、token 吊销、5h/7d 自动暂停、调度阈值、手动停调、过期）
 //     不属于限流，不走这里。
 //
 // 存储：accounts.extra.model_rate_limits[scope]（调度器早已在读的同一份数据）
 //
-//	{ rate_limited_at, rate_limit_reset_at, reason, status_code,
-//	  retry_after_seconds, retry_after_source, message }
+//	{ rate_limited_at, rate_limit_reset_at, reason, status_code, cooldown_seconds,
+//	  retry_after_seconds (上游建议，可为 null), retry_after_source, retry_after_applied, message }
 //
-// 外加 accounts.extra.last_cooldown_event = 同结构 + model，过期后仍保留用于展示。
+// 外加 accounts.extra.last_cooldown_event = 同结构 + model，过期后仍保留用于展示；
+// accounts.extra.model_throttle_last[scope] = 同结构，每个模型最近一次节流事件（保留 24h）。
 // ============================================================================
 
 const (
@@ -49,8 +51,10 @@ type ModelCooldown struct {
 	Until             time.Time
 	Reason            string
 	StatusCode        int
-	RetryAfterSeconds *int   // nil = 上游没给等待时间，用的是默认冷却
+	CooldownSeconds   int    // 实际生效的冷却时长（秒）
+	RetryAfterSeconds *int   // 上游建议的等待（无论是否采用）；nil = 上游没给
 	RetryAfterSource  string // header:retry-after | body:headers.retry-after | ... | default
+	RetryAfterApplied bool   // true = 冷却采用了上游等待（429 类）；false = 用的默认冷却
 	Message           string
 }
 
@@ -66,9 +70,12 @@ func (c ModelCooldown) Entry(now time.Time) map[string]any {
 	if c.StatusCode > 0 {
 		entry["status_code"] = c.StatusCode
 	}
+	entry["cooldown_seconds"] = c.CooldownSeconds
+	entry["retry_after_seconds"] = nil
 	if c.RetryAfterSeconds != nil {
 		entry["retry_after_seconds"] = *c.RetryAfterSeconds
 	}
+	entry["retry_after_applied"] = c.RetryAfterApplied
 	if c.RetryAfterSource != "" {
 		entry["retry_after_source"] = c.RetryAfterSource
 	}
@@ -89,7 +96,8 @@ func (c ModelCooldown) Event(now time.Time) map[string]any {
 // 真实仓储实现它；只实现了 SetModelRateLimit 的测试替身自动降级为旧格式写入。
 //
 // 写入必须单调：库里已有一条尚未到期且更晚的冷却时不得缩短它（多实例 / 快照陈旧）。
-// 此时不写，返回被保留的那条截止时间 kept（非 nil）；kept == nil 表示本次已写入。
+// 此时不改冷却，返回被保留的那条截止时间 kept（非 nil）；kept == nil 表示本次已写入。
+// 无论是否被保留，节流事件都要记进 model_throttle_last（同一条写入）。
 type ModelCooldownRepository interface {
 	SetModelCooldown(ctx context.Context, id int64, cooldown ModelCooldown) (kept *time.Time, err error)
 }
@@ -133,7 +141,14 @@ func (s *RateLimitService) ApplyModelCooldown(ctx context.Context, account *Acco
 // 被保留时，返回值与路由轨迹记录的都是那条已存在的冷却（截止时间 + 来源），而不是本次解析结果。
 func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, account *Account, cooldown ModelCooldown, now time.Time) ModelCooldown {
 	if existing := account.modelRateLimitResetAt(cooldown.Scope); existing != nil && !existing.Before(cooldown.Until) {
-		kept := keptModelCooldown(account, cooldown, *existing)
+		kept := keptModelCooldown(account, cooldown, *existing, now)
+		// 冷却不变，但节流事件照记：完整仓储的同一条 SQL 在守卫拒绝时仍写 model_throttle_last。
+		if full, ok := repo.(ModelCooldownRepository); ok {
+			if _, err := full.SetModelCooldown(ctx, account.ID, cooldown); err != nil {
+				slog.Warn("model_throttle_last_set_failed", "account_id", account.ID, "model", cooldown.Scope, "error", err)
+			}
+		}
+		recordAccountModelThrottleSnapshot(account, cooldown, now)
 		recordRoutingModelCooldown(ctx, account, kept)
 		return kept
 	}
@@ -143,12 +158,13 @@ func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, acco
 			slog.Warn("model_cooldown_set_failed", "account_id", account.ID, "model", cooldown.Scope, "error", err)
 		}
 		if keptUntil != nil {
-			kept := keptModelCooldown(account, cooldown, *keptUntil)
+			kept := keptModelCooldown(account, cooldown, *keptUntil, now)
 			// 快照陈旧（另一实例写的更长冷却）：把库里保留的那条同步回快照，
 			// 否则随后推给调度缓存的仍是旧状态。
 			if cur := account.modelRateLimitResetAt(cooldown.Scope); cur == nil || cur.Before(kept.Until) {
 				setAccountModelCooldownSnapshot(account, kept, now)
 			}
+			recordAccountModelThrottleSnapshot(account, cooldown, now)
 			recordRoutingModelCooldown(ctx, account, kept)
 			return kept
 		}
@@ -161,42 +177,33 @@ func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, acco
 		"model", cooldown.Scope,
 		"status_code", cooldown.StatusCode,
 		"reason", cooldown.Reason,
+		"cooldown_seconds", cooldown.CooldownSeconds,
 		"retry_after_source", cooldown.RetryAfterSource,
+		"retry_after_applied", cooldown.RetryAfterApplied,
 		"until", cooldown.Until)
 	return cooldown
 }
 
-// keptModelCooldown 描述"已存在且更晚、因此被保留"的那条冷却：截止时间与来源都取自它，
-// 本地快照里有完整记录时连原因 / 等待秒数一起沿用；没有时来源记为 existing_cooldown。
-func keptModelCooldown(account *Account, attempted ModelCooldown, until time.Time) ModelCooldown {
-	kept := ModelCooldown{
-		Scope:            attempted.Scope,
-		Until:            until,
-		Reason:           attempted.Reason,
-		StatusCode:       attempted.StatusCode,
-		RetryAfterSource: RetryAfterSourceExistingCooldown,
+// keptModelCooldown 描述"已存在且更晚、因此被保留"的那条冷却：截止时间取自它，
+// 本地快照里有完整记录时原因一并沿用。retry_after_seconds / source 仍是本次上游的建议
+// （诊断要看的是"这次上游说了什么"）；上游没给时来源记为 existing_cooldown。
+// 本次等待没有被采用（生效的是旧冷却），retry_after_applied=false。
+func keptModelCooldown(account *Account, attempted ModelCooldown, until time.Time, now time.Time) ModelCooldown {
+	kept := attempted
+	kept.Until = until
+	kept.CooldownSeconds = RetryAfterWholeSeconds(until.Sub(now))
+	kept.RetryAfterApplied = false
+	if attempted.RetryAfterSeconds == nil {
+		kept.RetryAfterSource = RetryAfterSourceExistingCooldown
 	}
 	entry := account.modelRateLimitEntry(attempted.Scope)
-	if entry == nil {
-		return kept
-	}
 	if reason, _ := entry["reason"].(string); reason != "" {
 		kept.Reason = reason
-	}
-	if source, _ := entry["retry_after_source"].(string); source != "" {
-		kept.RetryAfterSource = source
-	}
-	if seconds, ok := entry["retry_after_seconds"].(float64); ok {
-		v := int(seconds)
-		kept.RetryAfterSeconds = &v
-	} else if seconds, ok := entry["retry_after_seconds"].(int); ok {
-		v := seconds
-		kept.RetryAfterSeconds = &v
 	}
 	return kept
 }
 
-// buildModelCooldown 解析等待时间；解析不到时用默认冷却。
+// buildModelCooldown 解析上游等待：429 类采用它，过载只记录不采用；不采用 / 解析不到时用默认冷却。
 func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Account, scope string, t UpstreamThrottle, now time.Time) (ModelCooldown, bool) {
 	cooldown := ModelCooldown{
 		Scope:      scope,
@@ -205,20 +212,16 @@ func (s *RateLimitService) buildModelCooldown(ctx context.Context, account *Acco
 		Message:    modelCooldownMessage(t.Body),
 	}
 	in := retryAfterInput{statusCode: t.StatusCode, headers: t.Headers, payloads: retryAfterPayloads(t.Body), now: now, noGeminiDailyQuota: t.ThirdPartyGemini}
-	if wait, source, ok := parseUpstreamRetryAfter(in); ok {
-		seconds := RetryAfterWholeSeconds(wait)
-		cooldown.RetryAfterSeconds = &seconds
-		cooldown.RetryAfterSource = source
-		cooldown.Until = ceilToSecond(now.Add(wait))
-		return cooldown, true
+	wait, source, parsed := parseUpstreamRetryAfter(in)
+	apply := parsed && !IsUpstreamOverloaded(t.StatusCode, t.Body)
+	var fallback time.Duration
+	if !apply {
+		var enabled bool
+		if fallback, enabled = s.get429FallbackCooldown(ctx, account); !enabled {
+			return ModelCooldown{}, false
+		}
 	}
-	wait, enabled := s.get429FallbackCooldown(ctx, account)
-	if !enabled {
-		return ModelCooldown{}, false
-	}
-	cooldown.RetryAfterSource = RetryAfterSourceDefault
-	cooldown.Until = ceilToSecond(now.Add(wait))
-	return cooldown, true
+	return cooldown.withTiming(now, wait, source, parsed, apply, fallback), true
 }
 
 func persistModelCooldown(ctx context.Context, repo AccountRepository, accountID int64, cooldown ModelCooldown) (*time.Time, error) {
@@ -237,7 +240,7 @@ func modelCooldownReason(t UpstreamThrottle) string {
 		return ModelCooldownReasonUpstream429
 	case t.StatusCode == 529:
 		return ModelCooldownReasonUpstream529
-	case t.StatusCode >= 500 && isUpstreamOverloadedSignal(t.Body):
+	case IsUpstreamOverloaded(t.StatusCode, t.Body):
 		return "upstream_" + strconv.Itoa(t.StatusCode) + "_overloaded"
 	case t.StatusCode >= 500:
 		return "upstream_" + strconv.Itoa(t.StatusCode)
@@ -257,7 +260,7 @@ func modelCooldownMessage(body []byte) string {
 	return truncateRoutingText(msg, modelCooldownMessageMaxBytes)
 }
 
-// IsUpstreamThrottle 判断一次上游失败是否属于"节流"（需要模型级冷却 + 不在同账号重试）：
+// IsUpstreamThrottle 判断一次上游失败是否属于"节流"（需要模型级冷却）：
 // 429 / 529、带 overloaded 信号的 4xx/5xx，或给出了明确等待时间的 5xx。
 func IsUpstreamThrottle(statusCode int, headers http.Header, body []byte) bool {
 	if statusCode == http.StatusTooManyRequests || statusCode == 529 {
@@ -298,12 +301,9 @@ func setAccountModelCooldownSnapshot(account *Account, cooldown ModelCooldown, n
 	if account == nil || strings.TrimSpace(cooldown.Scope) == "" {
 		return
 	}
-	extra := make(map[string]any, len(account.Extra)+1)
-	for k, v := range account.Extra {
-		extra[k] = v
-	}
-	extra[modelRateLimitsKey] = withModelCooldownEntry(extra[modelRateLimitsKey], cooldown, now)
+	extra := copyExtraWith(account.Extra, modelRateLimitsKey, withModelCooldownEntry(account.Extra[modelRateLimitsKey], cooldown, now))
 	extra[lastCooldownEventKey] = cooldown.Event(now)
+	extra[modelThrottleLastKey] = withModelThrottleLast(extra[modelThrottleLastKey], cooldown, now)
 	account.Extra = extra
 }
 
@@ -432,7 +432,8 @@ func modelCooldownRequestModelFromGin(c *gin.Context) string {
 	return ""
 }
 
-// UpstreamGaveRetryAfter 报告上游这次失败是否给出了明确的等待时间（产品规则 4：有等待就换号）。
+// UpstreamGaveRetryAfter 报告上游这次失败是否给出了明确的等待时间。
+// 是否因此换号由 UpstreamRequiresAccountSwitch 决定（过载除外）。
 func UpstreamGaveRetryAfter(statusCode int, headers http.Header, body []byte) bool {
 	_, _, ok := ParseUpstreamRetryAfter(statusCode, headers, body, time.Now())
 	return ok

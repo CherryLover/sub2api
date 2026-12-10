@@ -726,13 +726,15 @@ func (e *UpstreamFailoverError) Error() string {
 }
 
 // AllowsSameAccountRetry 报告这次失败能否在同一账号上原地重试。
-// 产品规则：上游给出了等待时间（Retry-After、错误体内嵌 retry-after、resets_* ...）
-// 时绝不原地重试——该 (账号, 模型) 已按上游等待冷却，请求立即换号。
+// 产品规则：429 类节流上游给出了等待时间（Retry-After、错误体内嵌 retry-after、resets_* ...）
+// 时不原地重试——该 (账号, 模型) 已按上游等待冷却，请求立即换号。
+// 过载（529 / server_is_overloaded 等）例外：等待只记录不采用，同账号重试与 #86 之前一致
+// （即只看 RetryableOnSameAccount）。
 func (e *UpstreamFailoverError) AllowsSameAccountRetry() bool {
 	if e == nil || !e.RetryableOnSameAccount {
 		return false
 	}
-	return !UpstreamGaveRetryAfter(e.StatusCode, e.ResponseHeaders, e.ResponseBody)
+	return !UpstreamRequiresAccountSwitch(e.StatusCode, e.ResponseHeaders, e.ResponseBody)
 }
 
 func (e *UpstreamFailoverError) ShouldRetryNextAccount() bool {

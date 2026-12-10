@@ -145,13 +145,24 @@ func TestModelCooldown_RepositoryKeptLongerCooldownIsReported(t *testing.T) {
 
 	require.True(t, ok)
 	require.True(t, kept.Equal(cooldown.Until), "the effective (kept) deadline is returned")
-	require.Equal(t, RetryAfterSourceExistingCooldown, cooldown.RetryAfterSource)
-	require.Nil(t, cooldown.RetryAfterSeconds)
+	// retry_after_* 仍是本次上游的建议值；生效的是旧冷却，因此 applied=false。
+	require.Equal(t, RetryAfterSourceHeaderRetryAfter, cooldown.RetryAfterSource)
+	require.Equal(t, 30, *cooldown.RetryAfterSeconds)
+	require.False(t, cooldown.RetryAfterApplied)
 
 	attempt := trace.Diagnosis("").Attempts[0]
 	require.True(t, kept.Equal(*attempt.CooldownUntil), "trace records the kept deadline")
-	require.Equal(t, RetryAfterSourceExistingCooldown, attempt.RetryAfterSource)
-	require.Nil(t, attempt.RetryAfterSeconds)
+	require.Equal(t, RetryAfterSourceHeaderRetryAfter, attempt.RetryAfterSource)
+	require.Equal(t, 30, *attempt.RetryAfterSeconds)
+	require.NotNil(t, attempt.RetryAfterApplied)
+	require.False(t, *attempt.RetryAfterApplied)
+	require.InDelta(t, 2*time.Hour.Seconds(), float64(attempt.CooldownSeconds), 2)
+
+	// 上游没给等待、又被旧冷却保留：来源记为 existing_cooldown。
+	silent, ok := svc.ApplyModelCooldown(context.Background(), account, "gpt-5.5", UpstreamThrottle{StatusCode: http.StatusTooManyRequests})
+	require.True(t, ok)
+	require.Equal(t, RetryAfterSourceExistingCooldown, silent.RetryAfterSource)
+	require.Nil(t, silent.RetryAfterSeconds)
 }
 
 func TestParseUpstreamRetryAfter_RejectsBadValuesAndCaps(t *testing.T) {
