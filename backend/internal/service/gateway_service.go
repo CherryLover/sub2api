@@ -709,6 +709,7 @@ type UpstreamFailoverError struct {
 	SameAccountRetryDeadline time.Time     // 同账号重试截止时间；零值表示仅受 retryLimit 限制
 	SameAccountRetryMax      int           // 可选的错误级同账号重试上限，低于 handler 默认预算时优先采用
 	RequestScopedTransient   bool          // 故障因素与账号无关（如上游按客户端身份/模型容量降载）：可同账号重试，但不得据此对账号做临时封禁
+	Overloaded               bool          // 上游过载（server_is_overloaded / 529 等）：上游等待只记录不采用，同账号重试照旧
 	SafeToFailoverAfterWrite bool          // 仅写出 SSE 注释等非语义字节时，仍可在同一客户端流中切换账号
 	Stage                    GatewayFailureStage
 	Scope                    GatewayFailureScope
@@ -729,10 +730,14 @@ func (e *UpstreamFailoverError) Error() string {
 // 产品规则：429 类节流上游给出了等待时间（Retry-After、错误体内嵌 retry-after、resets_* ...）
 // 时不原地重试——该 (账号, 模型) 已按上游等待冷却，请求立即换号。
 // 过载（529 / server_is_overloaded 等）例外：等待只记录不采用，同账号重试与 #86 之前一致
-// （即只看 RetryableOnSameAccount）。
+// （即只看 RetryableOnSameAccount）。Overloaded 由构造方在识别出过载时置位
+// （可能只凭上游报错文案识别，响应体里不一定带信号）。
 func (e *UpstreamFailoverError) AllowsSameAccountRetry() bool {
 	if e == nil || !e.RetryableOnSameAccount {
 		return false
+	}
+	if e.Overloaded {
+		return true
 	}
 	return !UpstreamRequiresAccountSwitch(e.StatusCode, e.ResponseHeaders, e.ResponseBody)
 }
