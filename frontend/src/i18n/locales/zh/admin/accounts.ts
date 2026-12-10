@@ -1,8 +1,10 @@
 import quotaWindowHistory from './accountsQuotaWindowHistory'
+import modelCooldown from './accountsModelCooldown'
 
 export default {
     accounts: {
       quotaWindowHistory,
+      modelCooldown,
       // 「账号 × 模型」可用性矩阵（/admin/model-availability）
       modelAvailability: {
         title: '模型可用性',

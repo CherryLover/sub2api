@@ -9,7 +9,7 @@
         :accounts-load-failed="accountsLoadFailed"
         @update:account-id="switchAccount"
         @update:window-type="switchWindow"
-        @refresh="loadHistory"
+        @refresh="refresh"
         @back="router.push('/admin/accounts')"
       />
 
@@ -59,6 +59,7 @@
           />
         </section>
       </template>
+      <QuotaWindowCooldownPanel v-if="account || accountLoadFailed" :account="account" :load-failed="accountLoadFailed" />
     </div>
   </AppLayout>
 </template>
@@ -76,6 +77,7 @@ import { adminAPI } from '@/api/admin'
 import Icon from '@/components/icons/Icon.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import type { Account, QuotaWindowHistoryResponse, QuotaWindowType } from '@/types'
+import QuotaWindowCooldownPanel from './components/QuotaWindowCooldownPanel.vue'
 import QuotaWindowPeriodItem from './components/QuotaWindowPeriodItem.vue'
 import QuotaWindowToolbar from './components/QuotaWindowToolbar.vue'
 import QuotaWindowTrendChart from './components/QuotaWindowTrendChart.vue'
@@ -105,7 +107,10 @@ const loadError = ref<string | null>(null)
 const accounts = ref<Account[]>([])
 const accountsLoadFailed = ref(false)
 const expandedKeys = ref(new Set<string>())
+const account = ref<Account | null>(null)
+const accountLoadFailed = ref(false)
 let requestSeq = 0
+let accountSeq = 0
 
 const items = computed(() => history.value?.items ?? [])
 const trendPoints = computed(() => buildTrendPoints(items.value))
@@ -154,6 +159,25 @@ async function loadAccounts(): Promise<void> {
   }
 }
 
+/** 「限流情况」需要 extra.model_rate_limits：单独拉当前账号，失败只影响该区块 */
+async function loadAccount(): Promise<void> {
+  if (accountId.value <= 0) return
+  const seq = ++accountSeq
+  if (account.value?.id !== accountId.value) account.value = null
+  accountLoadFailed.value = false
+  try {
+    const result = await adminAPI.accounts.getById(accountId.value)
+    if (seq === accountSeq) account.value = result
+  } catch {
+    if (seq === accountSeq) accountLoadFailed.value = true
+  }
+}
+
+function refresh(): void {
+  void loadHistory()
+  void loadAccount()
+}
+
 function switchAccount(id: number): void {
   if (id !== accountId.value) void router.push(quotaWindowRoute(id, windowType.value))
 }
@@ -169,8 +193,9 @@ function toggle(key: string): void {
 }
 
 watch([accountId, windowType], () => void loadHistory())
+watch(accountId, () => void loadAccount())
 onMounted(() => {
-  void loadHistory()
+  refresh()
   void loadAccounts()
 })
 </script>
