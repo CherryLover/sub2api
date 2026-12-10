@@ -486,6 +486,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			} else {
 				result, err = h.geminiCompatService.Forward(requestCtx, c, account, body)
 			}
+			recordModelCooldownAttempt(c, account.ID, err)
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -888,6 +889,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			} else {
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
 			}
+			recordModelCooldownAttempt(c, account.ID, err)
 
 			// 兜底释放串行锁（正常情况已通过回调提前释放）
 			if queueRelease != nil {

@@ -288,6 +288,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(forwardCtx, c, account, forwardBody, parsedReq)
 		}
+		recordModelCooldownAttempt(c, account.ID, err)
 
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()

@@ -257,6 +257,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return h.gatewayService.ForwardAsChatCompletions(service.BindModelCooldownRequestModel(c.Request.Context(), c, forwardModel), c, account, forwardBody, promptCacheKey, "")
 		}()
 		endRoutingAttempt(c, routingTrace, err)
+		recordModelCooldownAttempt(c, account.ID, err)
 		cyberBlockKeyChat := ""
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockKeyChat = service.CyberSessionBlockKey(apiKey.ID, c, body)

@@ -338,6 +338,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return h.gatewayService.ForwardGrokMedia(service.BindModelCooldownRequestModel(requestCtx, c, routingModel), c, account, endpoint, requestID, body, contentType)
 		}()
 
+		recordModelCooldownAttempt(c, account.ID, err)
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs
