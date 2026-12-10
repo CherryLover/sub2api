@@ -81,7 +81,7 @@ func TestAttachRoutingGroupSnapshotStagesAndReasons(t *testing.T) {
 		routingSnapshotMember(mixed, AccountSchedulingBlock{Source: AccountSchedulingBlockModelRuntime, Model: "gpt-5", Until: &recoverAt}),
 	}
 
-	attachRoutingGroupSnapshot(d, members, PlatformOpenAI)
+	attachRoutingGroupSnapshot(context.Background(), d, members, PlatformOpenAI)
 
 	require.Len(t, d.GroupAccounts, len(members))
 	got := routingSnapshotByID(d.GroupAccounts)
@@ -132,7 +132,7 @@ func TestAttachRoutingGroupSnapshotModelNotSupported(t *testing.T) {
 	a := routingSnapshotActive(1)
 	a.Credentials = map[string]any{"model_mapping": map[string]any{"gpt-4o": "gpt-4o"}}
 	d := &RoutingDiagnosis{GroupID: 1, Model: "claude-opus"}
-	attachRoutingGroupSnapshot(d, []routingGroupMember{routingSnapshotMember(a)}, "")
+	attachRoutingGroupSnapshot(context.Background(), d, []routingGroupMember{routingSnapshotMember(a)}, "")
 	require.Equal(t, OpsNoAccountReasonModelNotSupported, d.GroupAccounts[0].Reason)
 }
 
@@ -150,7 +150,7 @@ func TestAttachRoutingGroupSnapshotCapsAndTracedCandidates(t *testing.T) {
 			{AccountID: int64(total - 1), Reason: OpsNoAccountReasonNotSchedulable},
 		},
 	}
-	attachRoutingGroupSnapshot(d, members, "")
+	attachRoutingGroupSnapshot(context.Background(), d, members, "")
 
 	require.Len(t, d.GroupAccounts, RoutingGroupSnapshotMaxAccounts)
 	require.Equal(t, total, d.Summary.Total)
@@ -160,9 +160,9 @@ func TestAttachRoutingGroupSnapshotCapsAndTracedCandidates(t *testing.T) {
 }
 
 func TestAttachRoutingGroupSnapshotNoop(t *testing.T) {
-	attachRoutingGroupSnapshot(nil, []routingGroupMember{routingSnapshotMember(routingSnapshotActive(1))}, "")
+	attachRoutingGroupSnapshot(context.Background(), nil, []routingGroupMember{routingSnapshotMember(routingSnapshotActive(1))}, "")
 	d := &RoutingDiagnosis{GroupID: 1}
-	attachRoutingGroupSnapshot(d, nil, "")
+	attachRoutingGroupSnapshot(context.Background(), d, nil, "")
 	require.Nil(t, d.Summary)
 	require.Nil(t, d.GroupAccounts)
 }
@@ -175,7 +175,7 @@ func TestRoutingGroupSnapshotJSONShape(t *testing.T) {
 	d := trace.Diagnosis("")
 	require.Len(t, d.traced, 1)
 
-	attachRoutingGroupSnapshot(d, []routingGroupMember{routingSnapshotMember(routingSnapshotActive(1))}, "")
+	attachRoutingGroupSnapshot(context.Background(), d, []routingGroupMember{routingSnapshotMember(routingSnapshotActive(1))}, "")
 	raw, err := json.Marshal(d)
 	require.NoError(t, err)
 	var shape map[string]any

@@ -164,6 +164,9 @@ type RoutingDiagnosis struct {
 	// traced holds every candidate the trace recorded (Candidates is capped
 	// for storage); the group snapshot reads it. Never persisted.
 	traced []RoutingCandidate
+	// selection marks the last selection call (time + matched platform); the
+	// group snapshot evaluates member state as of it. Never persisted.
+	selection routingSelectionMark
 }
 
 // allCandidates returns every traced candidate; Candidates when the

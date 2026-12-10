@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
@@ -11,8 +12,10 @@ import (
 // ----------------------------------------------------------------------------
 // 选号诊断里的 candidates 只覆盖进过调度候选池的账号。失败请求落库前，ops
 // 写入协程再把「分组全部成员」叠上去：进池的沿用调度关卡结论，没进池的按账号
-// 当前状态（DiagnoseAccountScheduling，唯一真相源）给出原因与恢复时间，尝试
-// 过的关联 attempts 序号。纯函数，不做 I/O；取数见 ops_routing_group_snapshot.go。
+// 在「最后一次选号时刻」的状态（DiagnoseAccountScheduling 同一套判定，时间窗
+// 按选号时刻求值）给出原因与恢复时间，尝试过的关联 attempts 序号；每行再附
+// 逐项体检（routing_group_checks.go）。纯函数，不做 I/O；取数见
+// ops_routing_group_snapshot.go，选号时刻见 routing_selection_capture.go。
 // ============================================================================
 
 // Values of RoutingGroupAccount.Stage, ordered from most to least involved.
@@ -35,6 +38,9 @@ const (
 	RoutingReasonQuotaAutoPause     = "quota_auto_pause"
 	RoutingReasonConcurrencyFull    = "concurrency_full"
 	RoutingReasonNotEvaluated       = "not_evaluated" // 状态正常但本次选号没有评估到它
+	// 选号时刻状态正常、平台与模型都对得上，却不在调度器候选池里：调度快照
+	// 没跟上账号状态（时间窗到期后分桶未重建），或被调度阈值预过滤。
+	RoutingReasonNotInSnapshot = "not_in_snapshot"
 )
 
 const (
@@ -48,6 +54,7 @@ type RoutingGroupSummary struct {
 	InPool   int `json:"in_pool"`
 	Eligible int `json:"eligible"`
 	Tried    int `json:"tried"`
+	Waiting  int `json:"waiting"` // sum of LoadWaiting
 }
 
 // RoutingGroupAccount is one group member and why it did (not) serve.
@@ -64,13 +71,24 @@ type RoutingGroupAccount struct {
 	LoadCurrent  int        `json:"load_current"`
 	LoadMax      int        `json:"load_max"`
 	Attempts     []int      `json:"attempts,omitempty"`
+
+	Checks         *RoutingAccountChecks `json:"checks,omitempty"`
+	Quota5hUsedPct *float64              `json:"quota_5h_used_pct,omitempty"`
+	Quota7dUsedPct *float64              `json:"quota_7d_used_pct,omitempty"`
+	LoadWaiting    int                   `json:"load_waiting"`             // gateway-local waiting count
+	CooldownUntil  *time.Time            `json:"cooldown_until,omitempty"` // model cooldown for the request model
+	CooldownReason string                `json:"cooldown_reason,omitempty"`
+	// CapturedAt is the instant the row describes: the request's last
+	// selection call (time windows are evaluated as of it).
+	CapturedAt time.Time `json:"captured_at"`
 }
 
 // routingGroupMember is one group account with its state at snapshot time.
 type routingGroupMember struct {
-	account    *Account
-	scheduling AccountSchedulingDiagnosis
-	load       *AccountLoadInfo
+	account      *Account
+	scheduling   AccountSchedulingDiagnosis
+	load         *AccountLoadInfo
+	quotaLimited bool
 }
 
 // routingVerdict is the reason a member did not serve.
@@ -107,23 +125,26 @@ var routingBlockReasons = map[string]string{
 
 // routingGroupIndex joins the trace (candidates / attempts) to group members.
 type routingGroupIndex struct {
-	candidates map[int64]RoutingCandidate
-	attempts   map[int64][]int
-	served     map[int64]bool
-	model      string
-	platform   string
+	candidates   map[int64]RoutingCandidate
+	attempts     map[int64][]int
+	served       map[int64]bool
+	model        string
+	platform     string
+	at           time.Time
+	poolComplete bool
 }
 
-// attachRoutingGroupSnapshot fills d.Summary and d.GroupAccounts. platform is
-// the request platform; empty skips the platform check.
-func attachRoutingGroupSnapshot(d *RoutingDiagnosis, members []routingGroupMember, platform string) {
+// attachRoutingGroupSnapshot fills d.Summary and d.GroupAccounts with every
+// member, evaluated as of d's last selection call. platform is the request
+// platform (see snapshotPlatform); empty skips the platform check.
+func attachRoutingGroupSnapshot(ctx context.Context, d *RoutingDiagnosis, members []routingGroupMember, platform string) {
 	if d == nil || len(members) == 0 {
 		return
 	}
 	idx := newRoutingGroupIndex(d, platform)
 	accounts := make([]RoutingGroupAccount, 0, len(members))
 	for _, m := range members {
-		accounts = append(accounts, idx.describe(m))
+		accounts = append(accounts, idx.describe(ctx, m))
 	}
 	sort.SliceStable(accounts, func(i, j int) bool {
 		return routingStageRank[accounts[i].Stage] < routingStageRank[accounts[j].Stage]
@@ -154,11 +175,13 @@ func trimRoutingGroupSnapshot(d *RoutingDiagnosis) {
 
 func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupIndex {
 	idx := routingGroupIndex{
-		candidates: make(map[int64]RoutingCandidate),
-		attempts:   make(map[int64][]int),
-		served:     make(map[int64]bool),
-		model:      d.Model,
-		platform:   platform,
+		candidates:   make(map[int64]RoutingCandidate),
+		attempts:     make(map[int64][]int),
+		served:       make(map[int64]bool),
+		model:        d.Model,
+		platform:     d.snapshotPlatform(platform),
+		at:           d.snapshotTime(time.Now()),
+		poolComplete: d.poolFullyTraced(),
 	}
 	for _, c := range d.allCandidates() {
 		idx.candidates[c.AccountID] = c
@@ -170,11 +193,16 @@ func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupInde
 	return idx
 }
 
-func (x routingGroupIndex) describe(m routingGroupMember) RoutingGroupAccount {
+func (x routingGroupIndex) describe(ctx context.Context, m routingGroupMember) RoutingGroupAccount {
 	a := m.account
 	stage := x.stageOf(a.ID)
-	verdict := x.verdictOf(m, stage)
-	return RoutingGroupAccount{
+	cooldown := routingModelCooldownAt(ctx, a, x.model, m.scheduling.Blocks, x.at)
+	if cooldown == nil {
+		c, inPool := x.candidates[a.ID]
+		cooldown = routingCandidateCooldown(c, inPool)
+	}
+	verdict := x.verdictOf(m, stage, cooldown)
+	row := RoutingGroupAccount{
 		AccountID:    a.ID,
 		AccountName:  a.Name,
 		Platform:     a.Platform,
@@ -187,7 +215,20 @@ func (x routingGroupIndex) describe(m routingGroupMember) RoutingGroupAccount {
 		LoadCurrent:  x.loadCurrent(m),
 		LoadMax:      a.EffectiveLoadFactor(),
 		Attempts:     x.attempts[a.ID],
+
+		Quota5hUsedPct: routingQuotaUsedPct(a, "5h", x.at),
+		Quota7dUsedPct: routingQuotaUsedPct(a, "7d", x.at),
+		CapturedAt:     x.at.UTC(),
 	}
+	if m.load != nil {
+		row.LoadWaiting = m.load.WaitingCount
+	}
+	if cooldown != nil {
+		row.CooldownUntil = &cooldown.until
+		row.CooldownReason = cooldown.reason
+	}
+	row.Checks = routingAccountChecks(m, row, x.model, cooldown != nil)
+	return row
 }
 
 func (x routingGroupIndex) stageOf(id int64) string {
@@ -211,14 +252,14 @@ func (x routingGroupIndex) stageOf(id int64) string {
 }
 
 // verdictOf explains a member: in-pool members reuse the scheduler gate
-// result, the rest are explained from their current state.
-func (x routingGroupIndex) verdictOf(m routingGroupMember, stage string) routingVerdict {
+// result, the rest are explained from their state at the selection time.
+func (x routingGroupIndex) verdictOf(m routingGroupMember, stage string, cooldown *routingModelCooldown) routingVerdict {
 	switch stage {
 	case RoutingStageRejected:
 		c := x.candidates[m.account.ID]
 		return routingVerdict{reason: routingCandidateReason(c.Reason), recoverAt: c.RecoverAt}
 	case RoutingStageNotInPool:
-		return x.notInPoolVerdict(m)
+		return x.notInPoolVerdict(m, cooldown)
 	default:
 		return routingVerdict{}
 	}
@@ -232,8 +273,10 @@ func routingCandidateReason(reason string) string {
 }
 
 // notInPoolVerdict picks the first reason in priority order: account status,
-// platform, scheduling blocks (in DiagnoseAccountScheduling order), model.
-func (x routingGroupIndex) notInPoolVerdict(m routingGroupMember) routingVerdict {
+// platform, scheduling blocks (in DiagnoseAccountScheduling order), model
+// support, model cooldown; a member with none of them that the fully traced
+// pool still lacks was dropped by the scheduler snapshot itself.
+func (x routingGroupIndex) notInPoolVerdict(m routingGroupMember, cooldown *routingModelCooldown) routingVerdict {
 	a := m.account
 	if v, ok := routingStatusVerdict(a); ok {
 		return v
@@ -249,11 +292,18 @@ func (x routingGroupIndex) notInPoolVerdict(m routingGroupMember) routingVerdict
 	if x.model != "" && !a.IsModelSupported(x.model) {
 		return routingVerdict{reason: OpsNoAccountReasonModelNotSupported}
 	}
+	if cooldown != nil {
+		return routingVerdict{reason: OpsNoAccountReasonModelRateLimited, detail: cooldown.detail(), recoverAt: &cooldown.until}
+	}
+	if x.poolComplete {
+		return routingVerdict{reason: RoutingReasonNotInSnapshot, detail: "schedulable at selection time but absent from the scheduler pool"}
+	}
 	return routingVerdict{reason: RoutingReasonNotEvaluated}
 }
 
 // platformMismatch approximates the scheduler platform gate; antigravity
-// accounts with mixed scheduling may serve other platforms.
+// accounts with mixed scheduling may serve other platforms. x.platform is the
+// scheduler-normalized platform, never "composite" (product rule 5).
 func (x routingGroupIndex) platformMismatch(a *Account) bool {
 	return x.platform != "" && a.Platform != x.platform && !a.IsMixedSchedulingEnabled()
 }
@@ -314,6 +364,7 @@ func summarizeRoutingGroup(accounts []RoutingGroupAccount) *RoutingGroupSummary 
 		if rank <= routingStageRank[RoutingStageTried] {
 			s.Tried++
 		}
+		s.Waiting += a.LoadWaiting
 	}
 	return s
 }

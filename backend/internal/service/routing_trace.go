@@ -118,6 +118,7 @@ type RoutingTrace struct {
 	now  func() time.Time
 
 	// Latest selection pass.
+	selection        routingSelectionMark
 	pool             int
 	candidates       []routingCandidateRecord
 	candidatesFresh  bool
@@ -195,11 +196,12 @@ func (t *RoutingTrace) EmitStart() {
 // beginSelection marks the start of one account selection call. Candidates of
 // a previous selection are dropped by finishSelection unless this selection
 // enumerates its own pool.
-func (t *RoutingTrace) beginSelection() {
+func (t *RoutingTrace) beginSelection(platform string) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
+	t.markSelectionLocked(platform)
 	t.candidatesFresh = false
 	t.sticky = false
 	t.mu.Unlock()
@@ -610,6 +612,7 @@ func (t *RoutingTrace) Diagnosis(reason string) *RoutingDiagnosis {
 		Reason:     reason,
 		Raw:        t.selectErr,
 		traced:     traced,
+		selection:  t.selection,
 	}
 }
 
