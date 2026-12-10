@@ -230,16 +230,10 @@ func TestOpenAIGatewayService_OAuthMessagesBridgeDoesNotInjectDefaultInstruction
 type openAIPassthroughFailoverRepo struct {
 	stubOpenAIAccountRepo
 	rateLimitCalls []time.Time
-	overloadCalls  []time.Time
 }
 
-func (r *openAIPassthroughFailoverRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+func (r *openAIPassthroughFailoverRepo) SetModelRateLimit(_ context.Context, _ int64, _ string, resetAt time.Time, _ ...string) error {
 	r.rateLimitCalls = append(r.rateLimitCalls, resetAt)
-	return nil
-}
-
-func (r *openAIPassthroughFailoverRepo) SetOverloaded(_ context.Context, _ int64, until time.Time) error {
-	r.overloadCalls = append(r.overloadCalls, until)
 	return nil
 }
 
@@ -1449,7 +1443,6 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			expectFailover: true,
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, _ time.Time) {
 				require.Len(t, repo.rateLimitCalls, 1)
-				require.Empty(t, repo.overloadCalls)
 				require.True(t, time.Until(repo.rateLimitCalls[0]) > 24*time.Hour)
 			},
 		},
@@ -1460,9 +1453,9 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			body:           `{"error":{"message":"server overloaded","type":"server_error"}}`,
 			expectFailover: true,
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, start time.Time) {
-				require.Empty(t, repo.rateLimitCalls)
-				require.Len(t, repo.overloadCalls, 1)
-				require.WithinDuration(t, start.Add(10*time.Minute), repo.overloadCalls[0], 5*time.Second)
+				// 529 过载只冷却 (账号, 模型)，上游没给等待时间时用默认冷却。
+				require.Len(t, repo.rateLimitCalls, 1)
+				require.WithinDuration(t, start.Add(defaultRateLimit429CooldownSeconds*time.Second), repo.rateLimitCalls[0], 2*time.Second)
 			},
 		},
 		{
@@ -1473,7 +1466,6 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			expectFailover: false,
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, _ time.Time) {
 				require.Empty(t, repo.rateLimitCalls)
-				require.Empty(t, repo.overloadCalls)
 			},
 		},
 		{
@@ -1484,7 +1476,6 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			expectFailover: false,
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, _ time.Time) {
 				require.Empty(t, repo.rateLimitCalls)
-				require.Empty(t, repo.overloadCalls)
 			},
 		},
 		{
@@ -1495,7 +1486,6 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			expectFailover: false,
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, _ time.Time) {
 				require.Empty(t, repo.rateLimitCalls)
-				require.Empty(t, repo.overloadCalls)
 			},
 		},
 		{
@@ -1509,7 +1499,6 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			expectFailover: true,
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, _ time.Time) {
 				require.Len(t, repo.rateLimitCalls, 1)
-				require.Empty(t, repo.overloadCalls)
 				require.True(t, time.Until(repo.rateLimitCalls[0]) > 24*time.Hour)
 			},
 		},
@@ -1520,9 +1509,9 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			body:           `{"error":{"message":"server overloaded","type":"server_error"}}`,
 			expectFailover: true,
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, start time.Time) {
-				require.Empty(t, repo.rateLimitCalls)
-				require.Len(t, repo.overloadCalls, 1)
-				require.WithinDuration(t, start.Add(10*time.Minute), repo.overloadCalls[0], 5*time.Second)
+				// 529 过载只冷却 (账号, 模型)，上游没给等待时间时用默认冷却。
+				require.Len(t, repo.rateLimitCalls, 1)
+				require.WithinDuration(t, start.Add(defaultRateLimit429CooldownSeconds*time.Second), repo.rateLimitCalls[0], 2*time.Second)
 			},
 		},
 	}

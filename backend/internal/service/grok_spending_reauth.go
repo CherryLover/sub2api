@@ -24,6 +24,17 @@ func grokSpendingLimitResetAt(account *Account, now time.Time) time.Time {
 	return now.Add(grokSpendingLimitProbeCooldown)
 }
 
+// pauseGrokSpendingLimit parks the account (temp-unschedulable) until the
+// billing period ends. Spending exhaustion is account quota state, so it stays
+// account-wide; it is not a rate limit and never writes a model cooldown.
+func (s *OpenAIGatewayService) pauseGrokSpendingLimit(ctx context.Context, account *Account) {
+	if s == nil || account == nil {
+		return
+	}
+	cooldown := time.Until(grokSpendingLimitResetAt(account, time.Now()))
+	s.tempUnscheduleGrok(ctx, account, cooldown, "grok spending limit reached")
+}
+
 // clearGrokNeedsReauthExtra drops the soft reauth flag after successful refresh
 // or reauth. Best-effort; never fails the request path.
 func clearGrokNeedsReauthExtra(ctx context.Context, repo AccountRepository, accountID int64) {

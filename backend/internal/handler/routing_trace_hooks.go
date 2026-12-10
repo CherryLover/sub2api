@@ -105,12 +105,23 @@ func routingAttemptFailure(err error) service.RoutingAttemptFailure {
 		}
 	}
 	status := failoverErr.StatusCode
-	return service.RoutingAttemptFailure{
-		StatusCode:    status,
-		Kind:          service.RoutingAttemptErrorKind(status, err),
-		Message:       routingFailoverMessage(failoverErr),
-		CooldownUntil: service.RoutingCooldownFromHeaders(status, failoverErr.ResponseHeaders, time.Now()),
+	failure := service.RoutingAttemptFailure{
+		StatusCode: status,
+		Kind:       service.RoutingAttemptErrorKind(status, err),
+		Message:    routingFailoverMessage(failoverErr),
+		Headers:    service.CaptureUpstreamHeaders(failoverErr.ResponseHeaders),
 	}
+	// 上游给了等待时间就记下来；真正写入的模型冷却（若有）由 FailAttempt 用
+	// RateLimitService 记在轨迹上的 note 覆盖。
+	now := time.Now()
+	if wait, source, ok := service.ParseUpstreamRetryAfter(status, failoverErr.ResponseHeaders, failoverErr.ResponseBody, now); ok {
+		seconds := service.RetryAfterWholeSeconds(wait)
+		until := now.Add(wait)
+		failure.RetryAfterSeconds = &seconds
+		failure.RetryAfterSource = source
+		failure.CooldownUntil = &until
+	}
+	return failure
 }
 
 // routingFailoverMessage prefers the structured upstream error message, then
@@ -137,4 +148,5 @@ func applyOpsRoutingDiagnosisFromContext(c *gin.Context, entry *service.OpsInser
 		return
 	}
 	entry.RoutingDiagnosis = trace.Diagnosis(entry.ErrorReason)
+	entry.RetryAfterSeconds = trace.LastAttemptRetryAfterSeconds()
 }

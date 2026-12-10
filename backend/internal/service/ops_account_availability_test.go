@@ -40,9 +40,10 @@ func TestGetAccountAvailabilityStats_UsesSchedulingDiagnosis(t *testing.T) {
 		Status: StatusActive, Schedulable: true,
 		AutoPauseOnExpired: true, ExpiresAt: &past,
 	}
+	// 账号级限流已废弃：只是某个模型在冷却的账号整体仍可调度，但要标出"有模型在冷却"。
 	rateLimited := Account{
-		ID: 3, Name: "rate-limited", Platform: PlatformOpenAI, Type: AccountTypeOAuth,
-		Status: StatusActive, Schedulable: true, RateLimitResetAt: &future,
+		ID: 3, Name: "model-cooling", Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+		Status: StatusActive, Schedulable: true, Extra: modelCooldownExtraForTest("gpt-5.5", future),
 	}
 
 	svc := &OpsService{accountRepo: &opsAvailabilityAccountRepoStub{
@@ -54,10 +55,12 @@ func TestGetAccountAvailabilityStats_UsesSchedulingDiagnosis(t *testing.T) {
 
 	require.True(t, accounts[1].IsAvailable)
 	require.False(t, accounts[2].IsAvailable, "已过期且开了自动暂停的账号不可调度")
-	require.False(t, accounts[3].IsAvailable)
+	require.True(t, accounts[3].IsAvailable)
+	require.True(t, accounts[3].IsRateLimited, "至少一个模型在冷却")
+	require.NotNil(t, accounts[3].RateLimitResetAt)
 
 	require.EqualValues(t, 3, platform[PlatformOpenAI].TotalAccounts)
-	require.EqualValues(t, 1, platform[PlatformOpenAI].AvailableCount)
+	require.EqualValues(t, 2, platform[PlatformOpenAI].AvailableCount)
 
 	// 原因清单要跟着一起返回，否则页面只知道"不可用"却说不出为什么。
 	require.Equal(t, []string{AccountSchedulingBlockExpired}, schedulingDiagnosisSources(
@@ -93,8 +96,8 @@ func TestGetAccountAvailabilityStats_CountsInProcessRuntimeBlock(t *testing.T) {
 func TestGetAccountAvailabilityStats_NilGatewayFallsBackToPersisted(t *testing.T) {
 	future := time.Now().Add(time.Hour)
 	overloaded := Account{
-		ID: 9, Name: "overloaded", Platform: PlatformAnthropic, Type: AccountTypeOAuth,
-		Status: StatusActive, Schedulable: true, OverloadUntil: &future,
+		ID: 9, Name: "temp-unschedulable", Platform: PlatformAnthropic, Type: AccountTypeOAuth,
+		Status: StatusActive, Schedulable: true, TempUnschedulableUntil: &future,
 	}
 
 	svc := &OpsService{accountRepo: &opsAvailabilityAccountRepoStub{accounts: []Account{overloaded}}}

@@ -82,7 +82,7 @@ func TestObserveGrokTestResponseKeepsEntitlement403Cooldown(t *testing.T) {
 	require.Greater(t, repo.lastTempUnschedUntil, before.Add(29*time.Minute))
 }
 
-func (r *grokAccountTestRateLimitRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+func (r *grokAccountTestRateLimitRepo) SetModelRateLimit(_ context.Context, _ int64, _ string, resetAt time.Time, _ ...string) error {
 	r.rateLimitedCalls++
 	r.resetAt = resetAt
 	return nil

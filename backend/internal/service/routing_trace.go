@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -137,6 +136,7 @@ type RoutingTrace struct {
 	inFlightName    string
 	pendingFailed   bool
 	pendingCooldown *time.Time
+	cooldownNote    *routingCooldownNote // model cooldown written during the in-flight attempt
 	anyFailed       bool
 	lastAccountID   int64
 
@@ -372,6 +372,7 @@ func (t *RoutingTrace) BeginAttempt(account *Account) {
 		t.pendingFailed = false
 		t.pendingCooldown = nil
 	}
+	t.cooldownNote = nil
 	now := t.clock()
 	t.attemptCount++
 	t.inFlight = true
@@ -666,6 +667,7 @@ func (t *RoutingTrace) Info() *RoutingInfo {
 	// 这里不落；error_kind 是短枚举，保留以说明重试原因。attempts 是副本，可改。
 	for i := range attempts {
 		attempts[i].UpstreamMessage = ""
+		attempts[i].UpstreamHeaders = nil
 	}
 	if t.inFlight {
 		inFlight := RoutingAttempt{
@@ -756,8 +758,8 @@ func truncateRoutingRaw(s string) string {
 }
 
 // routingAccountRecoverAt returns when the account's active schedulability
-// block ends (the latest of overload / rate-limit / temp-unschedulable), or
-// nil when none is active.
+// block ends (temp-unschedulable; account-level rate limit / overload no
+// longer exist), or nil when none is active.
 func routingAccountRecoverAt(account *Account, now time.Time) *time.Time {
 	if account == nil {
 		return nil
@@ -772,8 +774,6 @@ func routingAccountRecoverAt(account *Account, now time.Time) *time.Time {
 			best = &v
 		}
 	}
-	consider(account.OverloadUntil)
-	consider(account.RateLimitResetAt)
 	consider(account.TempUnschedulableUntil)
 	return best
 }
@@ -788,28 +788,4 @@ func routingModelRecoverAt(ctx context.Context, account *Account, model string, 
 		return &v
 	}
 	return routingAccountRecoverAt(account, now)
-}
-
-// RoutingCooldownFromHeaders derives a cooldown end from an upstream 429's
-// Retry-After header (delta seconds or HTTP date). nil when not a 429 or
-// unknown.
-func RoutingCooldownFromHeaders(statusCode int, headers http.Header, now time.Time) *time.Time {
-	if statusCode != http.StatusTooManyRequests || headers == nil {
-		return nil
-	}
-	raw := strings.TrimSpace(headers.Get("Retry-After"))
-	if raw == "" {
-		return nil
-	}
-	if secs, err := strconv.Atoi(raw); err == nil {
-		if secs <= 0 {
-			return nil
-		}
-		v := now.Add(time.Duration(secs) * time.Second)
-		return &v
-	}
-	if ts, err := http.ParseTime(raw); err == nil && ts.After(now) {
-		return &ts
-	}
-	return nil
 }

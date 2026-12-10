@@ -99,11 +99,6 @@ type stubAntigravityAccountRepo struct {
 	extraUpdateCalls    []extraUpdateCall
 }
 
-func (s *stubAntigravityAccountRepo) SetRateLimited(ctx context.Context, id int64, resetAt time.Time) error {
-	s.rateCalls = append(s.rateCalls, rateLimitCall{accountID: id, resetAt: resetAt})
-	return nil
-}
-
 func (s *stubAntigravityAccountRepo) SetModelRateLimit(ctx context.Context, id int64, modelKey string, resetAt time.Time, reason ...string) error {
 	s.modelRateLimitCalls = append(s.modelRateLimitCalls, modelRateLimitCall{accountID: id, modelKey: modelKey, resetAt: resetAt})
 	return nil
@@ -318,9 +313,10 @@ func TestAccountIsSchedulableForModel_AntigravityRateLimits(t *testing.T) {
 		Schedulable: true,
 	}
 
+	// 遗留的账号级限流列已废弃：即便有值也不再整号拦截。
 	account.RateLimitResetAt = &future
-	require.False(t, account.IsSchedulableForModel("claude-sonnet-4-5"))
-	require.False(t, account.IsSchedulableForModel("gemini-3-flash"))
+	require.True(t, account.IsSchedulableForModel("claude-sonnet-4-5"))
+	require.True(t, account.IsSchedulableForModel("gemini-3-flash"))
 
 	account.RateLimitResetAt = nil
 	require.True(t, account.IsSchedulableForModel("claude-sonnet-4-5"))

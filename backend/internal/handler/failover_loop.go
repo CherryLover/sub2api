@@ -187,7 +187,7 @@ func (s *FailoverState) HandleFailoverError(
 	if failoverErr.SameAccountRetryMax > 0 && failoverErr.SameAccountRetryMax < retryLimit {
 		retryLimit = failoverErr.SameAccountRetryMax
 	}
-	sameAccountRetryAllowed := failoverErr.RetryableOnSameAccount && retryLimit > 0 && retryCount < retryLimit
+	sameAccountRetryAllowed := failoverErr.AllowsSameAccountRetry() && retryLimit > 0 && retryCount < retryLimit
 	if sameAccountRetryAllowed && !failoverErr.SameAccountRetryDeadline.IsZero() {
 		sameAccountRetryAllowed = time.Now().Before(failoverErr.SameAccountRetryDeadline)
 	}
@@ -219,8 +219,8 @@ func (s *FailoverState) HandleFailoverError(
 		return FailoverExhausted
 	}
 
-	// 同账号重试用尽，执行临时封禁
-	if failoverErr.RetryableOnSameAccount {
+	// 同账号重试用尽，执行临时封禁（上游给了等待时间的节流已按模型冷却，不再整号封禁）
+	if failoverErr.AllowsSameAccountRetry() {
 		gatewayService.TempUnscheduleRetryableError(ctx, accountID, failoverErr)
 	}
 

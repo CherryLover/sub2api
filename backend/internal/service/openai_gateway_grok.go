@@ -24,11 +24,8 @@ const (
 	grokComposerImageBridgeMaxOutputTokens = 512
 	grokCLIVersion                         = xai.CLIClientVersion
 	grokDefaultResponsesModel              = "grok-4.5"
-	grokRateLimitFallbackCooldown          = 2 * time.Minute
-	grokRateLimitRepeatCooldown            = 10 * time.Minute
-	grokRateLimitSustainedCooldown         = 30 * time.Minute
-	grokRateLimitMaxAdaptiveCooldown       = time.Hour
-	grokRateLimitBackoffQuietPeriod        = time.Hour
+	// grokRateLimitFallbackCooldown 是上游没给等待时间时的默认模型冷却（产品规则：5s）。
+	grokRateLimitFallbackCooldown = defaultRateLimit429CooldownSeconds * time.Second
 )
 
 func (s *OpenAIGatewayService) forwardGrokResponses(
@@ -167,6 +164,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			AccountName:        account.Name,
 			UpstreamStatusCode: resp.StatusCode,
 			UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
+			Headers:            CaptureUpstreamHeaders(resp.Header),
 			Kind:               kind,
 			Message:            upstreamMsg,
 		})
@@ -1321,6 +1319,7 @@ func (s *OpenAIGatewayService) describeGrokComposerImage(
 			AccountName:        account.Name,
 			UpstreamStatusCode: resp.StatusCode,
 			UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
+			Headers:            CaptureUpstreamHeaders(resp.Header),
 			Kind:               kind,
 			Message:            upstreamMsg,
 		})
@@ -1518,12 +1517,11 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.
 	}
 	accountID := account.ID
 	now := time.Now()
-	resetAt, hasActiveLimit := grokRateLimitResetAtForAccount(account, snapshot, now)
+	resetAt, hasActiveLimit := grokRateLimitResetAt(snapshot, now)
 	if hasActiveLimit {
 		normalizeGrokExhaustedWindowResets(snapshot, resetAt, now)
 	}
-	recovery := isSuccessfulGrokRateLimitRecovery(account, snapshot)
-	critical := snapshot.StatusCode == http.StatusTooManyRequests || hasActiveLimit || recovery
+	critical := snapshot.StatusCode == http.StatusTooManyRequests || hasActiveLimit
 	if s.codexSnapshotThrottle != nil {
 		allowed := s.codexSnapshotThrottle.Allow(accountID, now)
 		if !critical && !allowed {
@@ -1562,25 +1560,16 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.
 	// rate-limit state when the observed window is exhausted.
 	if installRateLimit && hasActiveLimit && !account.IsPoolMode() {
 		s.rateLimitGrok(stateCtx, account, resetAt)
-	} else if recovery {
-		clearGrokRateLimitAfterRecovery(stateCtx, s.accountRepo, account)
 	}
 }
 
 func (s *OpenAIGatewayService) updateGrokUsageFromResponse(ctx context.Context, account *Account, headers http.Header, statusCode int) {
 	snapshot := parseGrokQuotaSnapshot(headers, statusCode, time.Now())
-	if snapshot != nil {
-		stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
-		s.updateGrokUsageSnapshot(ctx, account, snapshot)
+	if snapshot == nil {
 		return
 	}
-	// Successful responses are recovery evidence even when the upstream omits
-	// optional quota headers. Do not replace an informative stored snapshot with
-	// an empty one; only clear the exact observed cooldown generation.
-	recoverySnapshot := &xai.QuotaSnapshot{StatusCode: statusCode}
-	if isSuccessfulGrokRateLimitRecovery(account, recoverySnapshot) {
-		clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
-	}
+	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
+	s.updateGrokUsageSnapshot(ctx, account, snapshot)
 }
 
 func parseGrokQuotaSnapshot(headers http.Header, statusCode int, now time.Time) *xai.QuotaSnapshot {
@@ -1670,94 +1659,41 @@ func grokRateLimitResetAt(snapshot *xai.QuotaSnapshot, now time.Time) (time.Time
 	return time.Time{}, false
 }
 
-func grokRateLimitResetAtForAccount(account *Account, snapshot *xai.QuotaSnapshot, now time.Time) (time.Time, bool) {
-	resetAt, limited := grokRateLimitResetAt(snapshot, now)
-	if !limited || !isGrokOAuthAccount(account) || snapshot == nil || snapshot.StatusCode != http.StatusTooManyRequests {
-		return resetAt, limited
-	}
-	if account.RateLimitedAt == nil || account.RateLimitResetAt == nil {
-		return resetAt, true
-	}
-	previousResetAt := *account.RateLimitResetAt
-	if previousResetAt.After(now) || now.Sub(previousResetAt) > grokRateLimitBackoffQuietPeriod {
-		return resetAt, true
-	}
-	previousCooldown := previousResetAt.Sub(*account.RateLimitedAt)
-	if previousCooldown <= 0 {
-		return resetAt, true
-	}
-
-	adaptiveCooldown := grokRateLimitRepeatCooldown
-	switch {
-	case previousCooldown >= grokRateLimitSustainedCooldown:
-		adaptiveCooldown = grokRateLimitMaxAdaptiveCooldown
-	case previousCooldown >= grokRateLimitRepeatCooldown:
-		adaptiveCooldown = grokRateLimitSustainedCooldown
-	}
-	adaptiveResetAt := now.Add(adaptiveCooldown)
-	if adaptiveResetAt.After(resetAt) {
-		resetAt = adaptiveResetAt
-	}
-	return resetAt, true
-}
-
-func normalizeGrokRateLimitResetAt(account *Account, resetAt, now time.Time) time.Time {
+func normalizeGrokRateLimitResetAt(resetAt, now time.Time) time.Time {
 	if !resetAt.After(now) {
 		resetAt = now.Add(grokRateLimitFallbackCooldown)
-	}
-	if account != nil && account.RateLimitResetAt != nil && account.RateLimitResetAt.After(resetAt) {
-		resetAt = *account.RateLimitResetAt
 	}
 	return resetAt
 }
 
-type grokRateLimitExtendingRepository interface {
-	SetRateLimitedIfLater(ctx context.Context, id int64, resetAt time.Time) error
-}
-
-type grokRateLimitRecoveryRepository interface {
-	ClearRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error)
-}
-
-func isSuccessfulGrokRateLimitRecovery(account *Account, snapshot *xai.QuotaSnapshot) bool {
-	return isGrokOAuthAccount(account) &&
-		account.RateLimitedAt != nil &&
-		account.RateLimitResetAt != nil &&
-		snapshot != nil &&
-		snapshot.StatusCode >= http.StatusOK &&
-		snapshot.StatusCode < http.StatusMultipleChoices
-}
-
-func clearGrokRateLimitAfterRecovery(ctx context.Context, repo AccountRepository, account *Account) {
-	if repo == nil || account == nil || account.RateLimitedAt == nil || account.RateLimitResetAt == nil || ctx.Err() != nil {
-		return
-	}
-	recoveryRepo, ok := repo.(grokRateLimitRecoveryRepository)
-	if !ok {
-		return
-	}
-	_, err := recoveryRepo.ClearRateLimitIfObserved(ctx, account.ID, *account.RateLimitedAt, *account.RateLimitResetAt)
-	if err != nil {
-		slog.Warn("grok_rate_limit_recovery_clear_failed", "account_id", account.ID, "error", err)
-	}
-}
-
-func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *Account, resetAt time.Time) {
+// persistGrokRateLimit 把 Grok 的限流落成 (账号, 模型) 级冷却；model 为空时只记日志。
+// 截止时间来自 xAI 的 Retry-After / x-ratelimit 窗口头（grokRateLimitResetAt），
+// 解析不到时为默认冷却。
+func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *Account, model string, resetAt time.Time) {
 	if repo == nil || account == nil || account.ID <= 0 {
 		return
 	}
-	resetAt = normalizeGrokRateLimitResetAt(account, resetAt, time.Now())
+	if strings.TrimSpace(model) == "" {
+		model = RoutingTraceFromContext(ctx).Model()
+	}
+	scope := modelRateLimitKeyForUpstreamModelNotFound(ctx, account, model)
+	if scope == "" {
+		slog.Warn("grok_model_cooldown_skipped_no_model", "account_id", account.ID)
+		return
+	}
+	now := time.Now()
+	resetAt = normalizeGrokRateLimitResetAt(resetAt, now)
 	stateCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
-	var err error
-	if extendingRepo, ok := repo.(grokRateLimitExtendingRepository); ok {
-		err = extendingRepo.SetRateLimitedIfLater(stateCtx, account.ID, resetAt)
-	} else {
-		err = repo.SetRateLimited(stateCtx, account.ID, resetAt)
-	}
-	if err != nil {
-		slog.Warn("persist_grok_rate_limit_failed", "account_id", account.ID, "reset_at", resetAt.UTC(), "error", err)
-	}
+	seconds := RetryAfterWholeSeconds(resetAt.Sub(now))
+	writeAccountModelCooldown(stateCtx, repo, account, ModelCooldown{
+		Scope:             scope,
+		Until:             now.Add(time.Duration(seconds) * time.Second),
+		Reason:            ModelCooldownReasonUpstream429,
+		StatusCode:        http.StatusTooManyRequests,
+		RetryAfterSeconds: &seconds,
+		RetryAfterSource:  RetryAfterSourceHeaderRateLimitReset,
+	}, now)
 }
 
 func (s *OpenAIGatewayService) rateLimitGrok(ctx context.Context, account *Account, resetAt time.Time) {
@@ -1765,20 +1701,14 @@ func (s *OpenAIGatewayService) rateLimitGrok(ctx context.Context, account *Accou
 		return
 	}
 	now := time.Now()
-	resetAt = normalizeGrokRateLimitResetAt(account, resetAt, now)
-
-	runtimeUntil := resetAt
-	if account.TempUnschedulableUntil != nil && account.TempUnschedulableUntil.After(runtimeUntil) {
-		runtimeUntil = *account.TempUnschedulableUntil
-	}
-	s.BlockAccountScheduling(account, runtimeUntil, "429")
-	persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
+	resetAt = normalizeGrokRateLimitResetAt(resetAt, now)
+	model := grokRequestedModelFromCtx(ctx)
+	persistGrokRateLimit(ctx, s.accountRepo, account, model, resetAt)
 
 	// Propagate a short team+model cool so sibling OAuth accounts on the same
 	// xAI team skip the hot model without waiting for each to hit 429 alone.
-	// Model is taken from the latest request context when available; empty is a
-	// no-op inside markGrokTeamModelRateLimit.
-	if model, _ := ctx.Value(grokTeamRateLimitModelContextKey{}).(string); model != "" {
+	// Empty model is a no-op inside markGrokTeamModelRateLimit.
+	if model != "" {
 		markGrokTeamModelRateLimit(account, model, resolveGrokTeamRateLimitUntil(resetAt, now))
 	}
 }
@@ -1927,7 +1857,7 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 			// apply only a short probe cooldown. Never start a fabricated 24h window
 			// at the instant this error was received.
 			if decision.Class == GrokFailureFreeUsage {
-				if resetAt, limited := grokRateLimitResetAtForAccount(account, parseGrokQuotaSnapshot(headers, statusCode, now), now); limited && resetAt.After(now) {
+				if resetAt, limited := grokRateLimitResetAt(parseGrokQuotaSnapshot(headers, statusCode, now), now); limited && resetAt.After(now) {
 					if decision.Model != "" && isGrokModelSpecificFreeUsage(strings.ToLower(decision.Reason), decision.Model) {
 						markGrokModelQuotaBlock(account.ID, decision.Model, resetAt)
 						return
@@ -1958,7 +1888,7 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 	case http.StatusForbidden:
 		// Spending-limit already handled by body classifier when phrasing matches.
 		if isGrokSpendingLimitError(responseBody) {
-			s.rateLimitGrok(ctx, account, grokSpendingLimitResetAt(account, time.Now()))
+			s.pauseGrokSpendingLimit(ctx, account)
 			return
 		}
 		s.tempUnscheduleGrok(ctx, account, 30*time.Minute, "grok access or entitlement denied")

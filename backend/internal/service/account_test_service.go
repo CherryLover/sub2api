@@ -31,7 +31,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -815,7 +814,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
+			s.reconcileOpenAI429State(ctx, account, testModelID, resp.Header, body)
 		}
 		// 401 Unauthorized: 标记账号为永久错误
 		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
@@ -1010,7 +1009,7 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	snapshot := parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, now)
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
 	if snapshot != nil && s.accountRepo != nil {
-		resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now)
+		resetAt, limited := grokRateLimitResetAt(snapshot, now)
 		if limited {
 			normalizeGrokExhaustedWindowResets(snapshot, resetAt, now)
 		}
@@ -1018,12 +1017,8 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 			grokQuotaSnapshotExtraKey: snapshot,
 		})
 		if limited {
-			persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
-		} else if isSuccessfulGrokRateLimitRecovery(account, snapshot) {
-			clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
+			persistGrokRateLimit(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), resetAt)
 		}
-	} else if s.accountRepo != nil && isSuccessfulGrokRateLimitRecovery(account, &xai.QuotaSnapshot{StatusCode: resp.StatusCode}) {
-		clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
 	}
 	if s.accountRepo == nil || len(responseBody) == 0 {
 		if resp.StatusCode == http.StatusPaymentRequired && s.accountRepo != nil {
@@ -1038,8 +1033,8 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	}
 	decision := classifyGrokUpstreamFailure(resp.StatusCode, responseBody, "")
 	if decision.Class == GrokFailureFreeUsage {
-		if resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now); limited && resetAt.After(now) {
-			persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
+		if resetAt, limited := grokRateLimitResetAt(snapshot, now); limited && resetAt.After(now) {
+			persistGrokRateLimit(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), resetAt)
 		} else {
 			stateCtx, cancel := openAIAccountStateContext(ctx)
 			_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, now.Add(grokFreeUsageProbeCooldown), "grok free usage exhausted")
@@ -1048,7 +1043,10 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 		return
 	}
 	if decision.Class == GrokFailureBilling && (isGrokSpendingLimitError(responseBody) || strings.Contains(strings.ToLower(decision.Reason), "credit")) {
-		persistGrokRateLimit(ctx, s.accountRepo, account, grokSpendingLimitResetAt(account, now))
+		// 消费上限是账号额度状态（非限流）：整号临时停调到账期结束。
+		stateCtx, cancel := openAIAccountStateContext(ctx)
+		defer cancel()
+		_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, grokSpendingLimitResetAt(account, now), "grok spending limit reached")
 		return
 	}
 	cooldown := time.Duration(0)
@@ -2003,7 +2001,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode == http.StatusTooManyRequests {
-			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
+			s.reconcileOpenAI429State(ctx, account, testModelID, resp.Header, body)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
 			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", string(body))
@@ -2161,7 +2159,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 		}
 		// 探测如返回 429,主动同步限流状态,避免后续短时间内继续选中。
 		if resp.StatusCode == http.StatusTooManyRequests {
-			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
+			s.reconcileOpenAI429State(ctx, account, testModelID, resp.Header, body)
 		}
 	}
 
@@ -2182,31 +2180,31 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	return nil
 }
 
-func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, account *Account, headers http.Header, body []byte) {
+// reconcileOpenAI429State 把账号测试撞到的 429 同步成 (账号, 模型) 级冷却。
+// 只在上游给出了等待时间时才冷却（测试请求不套默认冷却，避免手动测试把模型压出调度）。
+func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, account *Account, model string, headers http.Header, body []byte) {
 	if s == nil || s.accountRepo == nil || account == nil {
 		return
 	}
 
 	persistOpenAI429PlanType(ctx, s.accountRepo, account, body)
 
-	var resetAt *time.Time
-	if calculated := calculateOpenAI429ResetTime(headers); calculated != nil {
-		resetAt = calculated
-	} else if unixTs := parseOpenAIRateLimitResetTime(body); unixTs != nil {
-		t := time.Unix(*unixTs, 0)
-		resetAt = &t
-	}
-	if resetAt == nil {
-		return
-	}
-
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, *resetAt); err != nil {
-		return
-	}
-
 	now := time.Now()
-	account.RateLimitedAt = &now
-	account.RateLimitResetAt = resetAt
+	wait, source, ok := ParseUpstreamRetryAfter(http.StatusTooManyRequests, headers, body, now)
+	scope := modelRateLimitKeyForUpstreamModelNotFound(ctx, account, model)
+	if !ok || scope == "" {
+		return
+	}
+	seconds := RetryAfterWholeSeconds(wait)
+	writeAccountModelCooldown(ctx, s.accountRepo, account, ModelCooldown{
+		Scope:             scope,
+		Until:             now.Add(time.Duration(seconds) * time.Second),
+		Reason:            ModelCooldownReasonUpstream429,
+		StatusCode:        http.StatusTooManyRequests,
+		RetryAfterSeconds: &seconds,
+		RetryAfterSource:  source,
+		Message:           modelCooldownMessage(body),
+	}, now)
 
 	if account.Status == StatusError {
 		if err := s.accountRepo.ClearError(ctx, account.ID); err != nil {

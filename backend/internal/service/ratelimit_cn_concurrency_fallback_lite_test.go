@@ -15,11 +15,11 @@ import (
 type kimiConcurrencyRateLimitRepo struct {
 	rateLimitAccountRepoStub
 	rateLimitedCalls int
-	lastResetAt time.Time
-	rateLimitErr error
+	lastResetAt      time.Time
+	rateLimitErr     error
 }
 
-func (r *kimiConcurrencyRateLimitRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
+func (r *kimiConcurrencyRateLimitRepo) SetModelRateLimit(_ context.Context, _ int64, _ string, resetAt time.Time, _ ...string) error {
 	r.rateLimitedCalls++
 	r.lastResetAt = resetAt
 	return r.rateLimitErr
@@ -46,11 +46,11 @@ func TestKimiConcurrencyFallbackHonorsSecondsAndDisabledSetting(t *testing.T) {
 			settingRepo.data[SettingKeyRateLimit429CooldownSettings] = string(payload)
 			svc.SetSettingService(NewSettingService(settingRepo, cfg))
 			before := time.Now()
-			svc.handleCNProviderConcurrencyLimit403(context.Background(), &Account{ID: 4, Platform: PlatformKimi})
+			svc.handleCNProviderConcurrencyLimit403(withTempUnschedulableModel(context.Background(), []string{"kimi-k2"}), &Account{ID: 4, Platform: PlatformKimi})
 			if tc.enabled {
 				require.Equal(t, 1, repo.rateLimitedCalls)
 				require.WithinDuration(t, before.Add(time.Duration(tc.seconds)*time.Second), repo.lastResetAt, time.Second)
-				require.Equal(t, []string{"429_fallback"}, blocker.reasons)
+				require.Empty(t, blocker.reasons, "throttle cools the model only, never the whole account")
 			} else {
 				require.Zero(t, repo.rateLimitedCalls)
 				require.Empty(t, blocker.reasons)

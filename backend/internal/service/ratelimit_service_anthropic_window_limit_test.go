@@ -24,12 +24,6 @@ type anthropicWindowLimitRepo struct {
 	lastExtraUpdates        map[string]any
 }
 
-func (r *anthropicWindowLimitRepo) SetRateLimited(_ context.Context, _ int64, resetAt time.Time) error {
-	r.rateLimitCalls++
-	r.lastRateLimitReset = resetAt
-	return nil
-}
-
 func (r *anthropicWindowLimitRepo) SetTempUnschedulable(_ context.Context, _ int64, _ time.Time, _ string) error {
 	r.tempUnschedCalls++
 	return nil
@@ -82,11 +76,15 @@ func TestHandleUpstreamError_AnthropicWindowLimitPreemptsTempUnschedRule(t *test
 		http.StatusTooManyRequests,
 		headers,
 		[]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}`),
+		"claude-sonnet-4-5",
 	)
 
 	require.Zero(t, repo.tempUnschedCalls, "official Anthropic window limits should not be shortened by local temp-unsched rules")
-	require.Equal(t, 1, repo.rateLimitCalls)
-	require.Equal(t, resetAt, repo.lastRateLimitReset)
+	// 窗口耗尽也只冷却本次模型，时长 = 窗口 reset。
+	require.Zero(t, repo.rateLimitCalls)
+	require.Equal(t, 1, repo.modelRateLimitCalls)
+	require.Equal(t, "claude-sonnet-4-5", repo.lastModelRateLimitScope)
+	require.WithinDuration(t, resetAt, repo.lastModelRateLimitReset, time.Second)
 }
 
 // fable429Headers 构造 7d_oi（Fable 专属 7d 窗口）触发 429 的完整响应头，
@@ -151,7 +149,7 @@ func TestHandleUpstreamError_Anthropic7dOiOnlyMarksModelRateLimit(t *testing.T) 
 	require.Zero(t, repo.sessionWindowCalls, "7d_oi window must not rewrite the 5h session window as rejected")
 	require.Equal(t, 1, repo.modelRateLimitCalls)
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
-	require.Equal(t, resetOI, repo.lastModelRateLimitReset)
+	require.WithinDuration(t, resetOI, repo.lastModelRateLimitReset, time.Second)
 
 	// 429 响应头也要被动采样，避免 7d F 进度条在限流期内冻结在旧值
 	require.NotNil(t, repo.lastExtraUpdates)
@@ -177,7 +175,7 @@ func TestHandleUpstreamError_AnthropicFableCreditsRequiredOnlyMarksModelRateLimi
 	require.Zero(t, repo.sessionWindowCalls, "Fable entitlement failure must not rewrite the shared session window")
 	require.Equal(t, 1, repo.modelRateLimitCalls)
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
-	require.Equal(t, resetAt, repo.lastModelRateLimitReset)
+	require.WithinDuration(t, resetAt, repo.lastModelRateLimitReset, time.Second)
 }
 
 func TestHandleUpstreamError_AnthropicFableCreditsRequiredFallsBackToRequestedModel(t *testing.T) {
@@ -207,9 +205,11 @@ func TestHandleUpstreamError_AnthropicNonFableCreditsRequiredKeepsLegacyBehavior
 
 	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, body, "claude-opus-5")
 
-	require.Zero(t, repo.modelRateLimitCalls)
-	require.Equal(t, 1, repo.rateLimitCalls)
-	require.Equal(t, resetAt, repo.lastRateLimitReset)
+	// 非 Fable 的 credits_required 走普通 429：只冷却 claude-opus-5，时长取聚合 reset。
+	require.Zero(t, repo.rateLimitCalls)
+	require.Equal(t, 1, repo.modelRateLimitCalls)
+	require.Equal(t, "claude-opus-5", repo.lastModelRateLimitScope)
+	require.WithinDuration(t, resetAt, repo.lastModelRateLimitReset, time.Second)
 }
 
 func TestHandleUpstreamError_AnthropicSharedWindowStillWinsWithFableCreditsRequired(t *testing.T) {
@@ -231,9 +231,11 @@ func TestHandleUpstreamError_AnthropicSharedWindowStillWinsWithFableCreditsRequi
 
 	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, body, "claude-fable-5")
 
-	require.Equal(t, 1, repo.modelRateLimitCalls, "Fable-specific failure should still be recorded")
-	require.Equal(t, 1, repo.rateLimitCalls, "an explicitly rejected shared window must still rate limit the account")
-	require.Equal(t, reset5h, repo.lastRateLimitReset)
+	// Fable 专属失败照常记录，随后被拒的共享窗口再按窗口 reset 冷却该模型（不整号）。
+	require.Equal(t, 2, repo.modelRateLimitCalls)
+	require.Zero(t, repo.rateLimitCalls)
+	require.Equal(t, "claude-fable-5", repo.lastModelRateLimitScope)
+	require.WithinDuration(t, reset5h, repo.lastModelRateLimitReset, time.Second)
 }
 
 func TestHandleUpstreamError_Anthropic5hWindowStillWinsOver7dOi(t *testing.T) {
@@ -251,10 +253,10 @@ func TestHandleUpstreamError_Anthropic5hWindowStillWinsOver7dOi(t *testing.T) {
 
 	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, "claude-fable-5")
 
-	require.Equal(t, 1, repo.rateLimitCalls, "exhausted 5h window must still rate limit the account")
-	require.Equal(t, reset5h, repo.lastRateLimitReset)
-	require.Equal(t, 1, repo.modelRateLimitCalls)
+	require.Zero(t, repo.rateLimitCalls, "exhausted 5h window cools only the model")
+	require.Equal(t, 2, repo.modelRateLimitCalls, "7d_oi family limit + 5h window cooldown")
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
+	require.WithinDuration(t, reset5h, repo.lastModelRateLimitReset, time.Second)
 }
 
 func TestHandleUpstreamError_AnthropicAccountWindowStillWinsOver7dOi(t *testing.T) {
@@ -272,10 +274,10 @@ func TestHandleUpstreamError_AnthropicAccountWindowStillWinsOver7dOi(t *testing.
 
 	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, "claude-fable-5")
 
-	require.Equal(t, 1, repo.rateLimitCalls, "exhausted 7d window must still rate limit the account")
-	require.Equal(t, resetOI, repo.lastRateLimitReset)
-	require.Equal(t, 1, repo.modelRateLimitCalls, "Fable model rate limit should also be recorded")
+	require.Zero(t, repo.rateLimitCalls, "exhausted 7d window cools only the model")
+	require.Equal(t, 2, repo.modelRateLimitCalls, "Fable model rate limit should also be recorded")
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
+	require.WithinDuration(t, resetOI, repo.lastModelRateLimitReset, time.Second)
 }
 
 func TestHandleUpstreamError_Anthropic429Without7dOiKeepsLegacyBehavior(t *testing.T) {
@@ -298,8 +300,9 @@ func TestHandleUpstreamError_Anthropic429Without7dOiKeepsLegacyBehavior(t *testi
 
 	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, "claude-fable-5")
 
-	require.Zero(t, repo.modelRateLimitCalls, "no 7d_oi signal → no model rate limit")
-	require.Equal(t, 1, repo.rateLimitCalls)
-	require.Equal(t, reset5h, repo.lastRateLimitReset, "legacy path picks the sooner reset")
-	require.Equal(t, 1, repo.sessionWindowCalls)
+	// 两个窗口都没耗尽：窗口 reset 与本次 429 无关，不得据此长时间冷却；用默认冷却。
+	require.Zero(t, repo.rateLimitCalls)
+	require.Equal(t, 1, repo.modelRateLimitCalls)
+	require.WithinDuration(t, now.Add(defaultRateLimit429CooldownSeconds*time.Second), repo.lastModelRateLimitReset, 2*time.Second)
+	require.Zero(t, repo.sessionWindowCalls, "5h window was not rejected")
 }

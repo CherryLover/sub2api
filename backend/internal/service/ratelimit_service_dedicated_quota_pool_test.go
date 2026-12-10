@@ -40,13 +40,6 @@ type dedicatedQuotaPoolRepo struct {
 	extraUpdates       map[string]any
 }
 
-func (r *dedicatedQuotaPoolRepo) SetRateLimited(_ context.Context, id int64, resetAt time.Time) error {
-	r.setRateLimitedCalls++
-	r.rateLimitedID = id
-	r.rateLimitedResetAt = resetAt
-	return nil
-}
-
 func (r *dedicatedQuotaPoolRepo) SetModelRateLimit(_ context.Context, id int64, scope string, resetAt time.Time, reason ...string) error {
 	call := dedicatedQuotaPoolModelRateLimitCall{accountID: id, scope: scope, resetAt: resetAt}
 	if len(reason) > 0 {
@@ -124,7 +117,7 @@ func TestHandleUpstreamError_SparkPoolExhaustedWritesModelScopeOnly(t *testing.T
 	call := repo.modelRateLimitCalls[0]
 	require.Equal(t, int64(7), call.accountID)
 	require.Equal(t, "gpt-5.3-codex-spark", call.scope)
-	require.Equal(t, openAIDedicatedQuotaPoolRateLimitReason, call.reason)
+	require.Equal(t, ModelCooldownReasonUpstream429, call.reason)
 	require.WithinDuration(t, sparkPoolReset, call.resetAt, time.Second,
 		"冷却截止时间应取上游给的 spark 池重置时间")
 }
@@ -133,7 +126,7 @@ func TestHandleUpstreamError_SparkPoolExhaustedWritesModelScopeOnly(t *testing.T
 func TestSparkPoolModelRateLimitKeepsOtherModelsSchedulable(t *testing.T) {
 	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}
 	setAccountModelRateLimitSnapshot(account, "gpt-5.3-codex-spark",
-		time.Now().Add(4*24*time.Hour), openAIDedicatedQuotaPoolRateLimitReason, time.Now())
+		time.Now().Add(4*24*time.Hour), ModelCooldownReasonUpstream429, time.Now())
 
 	ctx := context.Background()
 	require.True(t, isAccountModelRateLimitedForScheduling(ctx, account, "gpt-5.3-codex-spark"))
@@ -146,8 +139,8 @@ func TestSparkPoolModelRateLimitKeepsOtherModelsSchedulable(t *testing.T) {
 	require.Nil(t, account.RateLimitResetAt, "账号级限流字段必须保持为空")
 }
 
-// 普通模型（主池）的 429 行为完全不变：仍然整号限流。
-func TestHandleUpstreamError_MainPoolModel429StillRateLimitsWholeAccount(t *testing.T) {
+// 主池模型的 429 与独立池一样只冷却 (账号, 模型)：账号级限流已不存在。
+func TestHandleUpstreamError_MainPoolModel429CoolsOnlyThatModel(t *testing.T) {
 	repo := &dedicatedQuotaPoolRepo{}
 	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
 	account := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
@@ -166,9 +159,10 @@ func TestHandleUpstreamError_MainPoolModel429StillRateLimitsWholeAccount(t *test
 
 		svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, model)
 
-		require.Equal(t, 1, repo.setRateLimitedCalls, "主池模型 %s 的 429 必须仍然整号限流", model)
-		require.Equal(t, int64(11), repo.rateLimitedID)
-		require.Empty(t, repo.modelRateLimitCalls, "主池模型不应写模型级限流")
+		require.Zero(t, repo.setRateLimitedCalls, "主池模型 %s 的 429 不得整号限流", model)
+		require.Len(t, repo.modelRateLimitCalls, 1)
+		require.Equal(t, model, repo.modelRateLimitCalls[0].scope)
+		require.Equal(t, int64(11), repo.modelRateLimitCalls[0].accountID)
 	}
 }
 
@@ -226,27 +220,8 @@ func TestHandle429_SparkPoolWithoutResetUsesSecondsFallbackOnModelScope(t *testi
 	require.LessOrEqual(t, cooldown, time.Duration(defaultRateLimit429CooldownSeconds)*time.Second+2*time.Second)
 }
 
-// Retry-After 优先于响应体，响应体优先于 x-codex-* 主池窗口头。
-func TestSparkPool429ResetAtPrefersRetryAfterThenBody(t *testing.T) {
-	svc := NewRateLimitService(&dedicatedQuotaPoolRepo{}, nil, &config.Config{}, nil, nil)
-	account := &Account{ID: 12, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
-
-	headers := mainPoolHealthyCodexHeaders()
-	headers.Set("Retry-After", "120")
-	bodyReset := time.Now().Add(48 * time.Hour)
-
-	resetAt, ok := svc.openAIDedicatedQuotaPool429ResetAt(context.Background(), account, headers, sparkPoolExhaustedBody(bodyReset))
-	require.True(t, ok)
-	require.WithinDuration(t, time.Now().Add(120*time.Second), resetAt, 2*time.Second)
-
-	headers.Del("Retry-After")
-	resetAt, ok = svc.openAIDedicatedQuotaPool429ResetAt(context.Background(), account, headers, sparkPoolExhaustedBody(bodyReset))
-	require.True(t, ok)
-	require.WithinDuration(t, bodyReset, resetAt, time.Second)
-}
-
-// 账号把 spark 映射到了主池模型时，真正被限流的不是独立池，必须交回整号路径。
-func TestHandleUpstreamError_SparkMappedToMainPoolModelFallsBackToAccountLimit(t *testing.T) {
+// 账号把 spark 映射到了主池模型时，冷却落在映射后的上游模型上（调度器读的就是这个 key）。
+func TestHandleUpstreamError_SparkMappedToMainPoolModelCoolsMappedModel(t *testing.T) {
 	repo := &dedicatedQuotaPoolRepo{}
 	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
 	account := &Account{
@@ -265,8 +240,9 @@ func TestHandleUpstreamError_SparkMappedToMainPoolModelFallsBackToAccountLimit(t
 		"gpt-5.3-codex-spark",
 	)
 
-	require.Empty(t, repo.modelRateLimitCalls)
-	require.Equal(t, 1, repo.setRateLimitedCalls)
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Equal(t, "gpt-5.5", repo.modelRateLimitCalls[0].scope)
+	require.Zero(t, repo.setRateLimitedCalls)
 }
 
 // Spark 影子账号的限流只由 /wham/usage 的 codex_bengalfox 道驱动，429 不得留下任何痕迹。
@@ -370,7 +346,7 @@ func TestOpenAI429FastPath_SparkPoolDoesNotRuntimeBlockWholeAccount(t *testing.T
 	require.Equal(t, "gpt-5.3-codex-spark", repo.modelRateLimitCalls[0].scope)
 	require.False(t, svc.isOpenAIOAuth429Storm(), "spark 池的 429 不应计入全局 429 storm 计数")
 
-	// 反向对照：主池模型的 429 仍然整号熔断 + 整号限流。
+	// 对照：主池模型的 429 同样只冷却该模型，不整号熔断。
 	mainPoolRepo := &dedicatedQuotaPoolRepo{}
 	mainPoolRateLimitService := NewRateLimitService(mainPoolRepo, nil, &config.Config{}, nil, nil)
 	mainPoolSvc := &OpenAIGatewayService{rateLimitService: mainPoolRateLimitService}
@@ -386,7 +362,8 @@ func TestOpenAI429FastPath_SparkPoolDoesNotRuntimeBlockWholeAccount(t *testing.T
 		"gpt-6-astra",
 	)
 
-	require.True(t, mainPoolSvc.isOpenAIAccountRuntimeBlocked(mainPoolAccount))
-	require.Equal(t, 1, mainPoolRepo.setRateLimitedCalls)
-	require.Empty(t, mainPoolRepo.modelRateLimitCalls)
+	require.False(t, mainPoolSvc.isOpenAIAccountRuntimeBlocked(mainPoolAccount))
+	require.Zero(t, mainPoolRepo.setRateLimitedCalls)
+	require.Len(t, mainPoolRepo.modelRateLimitCalls, 1)
+	require.Equal(t, "gpt-6-astra", mainPoolRepo.modelRateLimitCalls[0].scope)
 }

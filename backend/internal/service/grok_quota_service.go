@@ -182,7 +182,7 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 
 	snapshot := xai.ObserveQuotaHeaders(resp.Header, resp.StatusCode, "active_probe")
 	stampGrokQuotaSnapshotForPlan(account, snapshot, probeModel)
-	resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, time.Now())
+	resetAt, limited := grokRateLimitResetAt(snapshot, time.Now())
 	if limited {
 		normalizeGrokExhaustedWindowResets(snapshot, resetAt, time.Now())
 	}
@@ -202,9 +202,7 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 		persisted = persistErr == nil
 	}
 	if limited {
-		persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
-	} else if isSuccessfulGrokRateLimitRecovery(account, snapshot) {
-		clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
+		persistGrokRateLimit(ctx, s.accountRepo, account, probeModel, resetAt)
 	}
 
 	result := &GrokQuotaProbeResult{

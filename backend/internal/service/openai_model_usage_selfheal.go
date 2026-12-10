@@ -18,8 +18,8 @@ import (
 // 09-15/09-16，客户端在这段时间里一直收到**我们自己发的** 503「无可用账号」。
 //
 // 根因不是判定写错了，而是模型级限流**根本没有任何自愈入口**：写进去之后只能干等
-// rate_limit_reset_at 到点。账号级限流早在 clearOpenAIRateLimitIfCodexSnapshotHealthy
-// （account_usage_service.go）就有自愈了，模型级一直是个缺口。这个文件补上它。
+// rate_limit_reset_at 到点。这个文件补上它（账号级限流及其自愈已随模型级冷却改造一并移除，
+// 这里是唯一的限流自愈链路）。
 //
 // 【为什么数据源只能是 /wham/usage】
 // /responses 的 x-codex-* 响应头不带池名，无法自证属于哪个额度池；只有 /wham/usage 能

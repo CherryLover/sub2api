@@ -725,6 +725,17 @@ func (e *UpstreamFailoverError) Error() string {
 	return fmt.Sprintf("upstream error: %d (failover)", e.StatusCode)
 }
 
+// AllowsSameAccountRetry 报告这次失败能否在同一账号上原地重试。
+// 产品规则：上游给出了等待时间（Retry-After、错误体内嵌 retry-after、resets_* ...）
+// 时绝不原地重试——该 (账号, 模型) 已按上游等待冷却，请求立即换号。
+func (e *UpstreamFailoverError) AllowsSameAccountRetry() bool {
+	if e == nil || !e.RetryableOnSameAccount {
+		return false
+	}
+	_, _, hasWait := ParseUpstreamRetryAfter(e.StatusCode, e.ResponseHeaders, e.ResponseBody, time.Now())
+	return !hasWait
+}
+
 func (e *UpstreamFailoverError) ShouldRetryNextAccount() bool {
 	return e != nil && e.NextAccountAction != NextAccountStop
 }

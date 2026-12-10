@@ -4,7 +4,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -14,8 +13,6 @@ import (
 )
 
 func TestCalculateOpenAI429ResetTime_7dExhausted(t *testing.T) {
-	svc := &RateLimitService{}
-
 	// Simulate headers when 7d limit is exhausted (100% used)
 	// Primary = 7d (10080 minutes), Secondary = 5h (300 minutes)
 	headers := http.Header{}
@@ -27,7 +24,7 @@ func TestCalculateOpenAI429ResetTime_7dExhausted(t *testing.T) {
 	headers.Set("x-codex-secondary-window-minutes", "300")        // 5 hours
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	if resetAt == nil {
@@ -45,8 +42,6 @@ func TestCalculateOpenAI429ResetTime_7dExhausted(t *testing.T) {
 }
 
 func TestCalculateOpenAI429ResetTime_5hExhausted(t *testing.T) {
-	svc := &RateLimitService{}
-
 	// Simulate headers when 5h limit is exhausted (100% used)
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "50")
@@ -57,7 +52,7 @@ func TestCalculateOpenAI429ResetTime_5hExhausted(t *testing.T) {
 	headers.Set("x-codex-secondary-window-minutes", "300")       // 5 hours
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	if resetAt == nil {
@@ -79,8 +74,6 @@ func TestCalculateOpenAI429ResetTime_5hExhausted(t *testing.T) {
 // 绝不能按"较长的那个窗口 reset"（几乎总是 7d）封锁账号——那正是账号被误挂几天 429 的根因。
 // 此处必须返回 nil，把决定权交回调用方的秒级兜底冷却。
 func TestCalculateOpenAI429ResetTime_NeitherExhausted_ReturnsNil(t *testing.T) {
-	svc := &RateLimitService{}
-
 	// Neither window is exhausted (<100%), even though both carry long reset headers.
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "80")
@@ -90,15 +83,13 @@ func TestCalculateOpenAI429ResetTime_NeitherExhausted_ReturnsNil(t *testing.T) {
 	headers.Set("x-codex-secondary-reset-after-seconds", "5000")
 	headers.Set("x-codex-secondary-window-minutes", "300")
 
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 
 	require.Nil(t, resetAt, "neither window exhausted must not produce a window-based block time")
 }
 
 // TestCalculateOpenAI429ResetTime_Only5hExhausted 仅 5h 耗尽 → 用 5h 自己的 reset。
 func TestCalculateOpenAI429ResetTime_Only5hExhausted(t *testing.T) {
-	svc := &RateLimitService{}
-
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "42")
 	headers.Set("x-codex-primary-reset-after-seconds", "400000")
@@ -108,7 +99,7 @@ func TestCalculateOpenAI429ResetTime_Only5hExhausted(t *testing.T) {
 	headers.Set("x-codex-secondary-window-minutes", "300")
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	require.NotNil(t, resetAt)
@@ -118,8 +109,6 @@ func TestCalculateOpenAI429ResetTime_Only5hExhausted(t *testing.T) {
 
 // TestCalculateOpenAI429ResetTime_Only7dExhausted 仅 7d 耗尽 → 用 7d 自己的 reset。
 func TestCalculateOpenAI429ResetTime_Only7dExhausted(t *testing.T) {
-	svc := &RateLimitService{}
-
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "100")
 	headers.Set("x-codex-primary-reset-after-seconds", "200000")
@@ -129,7 +118,7 @@ func TestCalculateOpenAI429ResetTime_Only7dExhausted(t *testing.T) {
 	headers.Set("x-codex-secondary-window-minutes", "300")
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	require.NotNil(t, resetAt)
@@ -140,8 +129,6 @@ func TestCalculateOpenAI429ResetTime_Only7dExhausted(t *testing.T) {
 // TestCalculateOpenAI429ResetTime_BothExhausted_Prefers7d 两个窗口都耗尽时 7d 优先，
 // 因为 7d 耗尽实际恢复得更晚，按 5h 解封会立刻再撞 429。
 func TestCalculateOpenAI429ResetTime_BothExhausted_Prefers7d(t *testing.T) {
-	svc := &RateLimitService{}
-
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "100")
 	headers.Set("x-codex-primary-reset-after-seconds", "300000")
@@ -151,7 +138,7 @@ func TestCalculateOpenAI429ResetTime_BothExhausted_Prefers7d(t *testing.T) {
 	headers.Set("x-codex-secondary-window-minutes", "300")
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	require.NotNil(t, resetAt)
@@ -162,8 +149,6 @@ func TestCalculateOpenAI429ResetTime_BothExhausted_Prefers7d(t *testing.T) {
 // TestCalculateOpenAI429ResetTime_ExhaustedWithoutOwnReset_FallsBackToOtherExhaustedWindow
 // 7d 耗尽但缺自己的 reset 头，而 5h 同样耗尽且有 reset → 用 5h 的，而不是无限期封锁。
 func TestCalculateOpenAI429ResetTime_ExhaustedWithoutOwnReset_FallsBackToOtherExhaustedWindow(t *testing.T) {
-	svc := &RateLimitService{}
-
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "100")
 	headers.Set("x-codex-primary-window-minutes", "10080") // 7d exhausted, no reset header
@@ -172,7 +157,7 @@ func TestCalculateOpenAI429ResetTime_ExhaustedWithoutOwnReset_FallsBackToOtherEx
 	headers.Set("x-codex-secondary-window-minutes", "300")
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	require.NotNil(t, resetAt)
@@ -183,8 +168,6 @@ func TestCalculateOpenAI429ResetTime_ExhaustedWithoutOwnReset_FallsBackToOtherEx
 // TestCalculateOpenAI429ResetTime_ExhaustedWithoutAnyReset_ReturnsNil
 // 窗口耗尽但没有任何可用的 reset 头：不拿另一个未耗尽窗口的 reset 去猜长封锁时间，返回 nil。
 func TestCalculateOpenAI429ResetTime_ExhaustedWithoutAnyReset_ReturnsNil(t *testing.T) {
-	svc := &RateLimitService{}
-
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "100")
 	headers.Set("x-codex-primary-window-minutes", "10080") // 7d exhausted, no reset header
@@ -192,19 +175,17 @@ func TestCalculateOpenAI429ResetTime_ExhaustedWithoutAnyReset_ReturnsNil(t *test
 	headers.Set("x-codex-secondary-reset-after-seconds", "50000") // 未耗尽窗口的 reset 不得被借用
 	headers.Set("x-codex-secondary-window-minutes", "300")
 
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 
 	require.Nil(t, resetAt, "must not borrow a non-exhausted window's reset time")
 }
 
 func TestCalculateOpenAI429ResetTime_NoCodexHeaders(t *testing.T) {
-	svc := &RateLimitService{}
-
 	// No codex headers at all
 	headers := http.Header{}
 	headers.Set("content-type", "application/json")
 
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 
 	if resetAt != nil {
 		t.Errorf("expected nil resetAt when no codex headers, got %v", resetAt)
@@ -255,8 +236,6 @@ func TestParseOpenAIRateLimitResetTime_DoesNotParseUnknownErrorMessage(t *testin
 }
 
 func TestCalculateOpenAI429ResetTime_ReversedWindowOrder(t *testing.T) {
-	svc := &RateLimitService{}
-
 	// Test when OpenAI sends primary as 5h and secondary as 7d (reversed)
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "100")         // This is 5h
@@ -267,7 +246,7 @@ func TestCalculateOpenAI429ResetTime_ReversedWindowOrder(t *testing.T) {
 	headers.Set("x-codex-secondary-window-minutes", "10080") // 7 days - larger!
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	if resetAt == nil {
@@ -293,7 +272,7 @@ type openAI429SnapshotRepo struct {
 	bulkUpdatedPayload AccountBulkUpdate
 }
 
-func (r *openAI429SnapshotRepo) SetRateLimited(_ context.Context, id int64, resetAt time.Time) error {
+func (r *openAI429SnapshotRepo) SetModelRateLimit(_ context.Context, id int64, _ string, resetAt time.Time, _ ...string) error {
 	r.rateLimitedID = id
 	r.rateLimitResetAt = resetAt
 	return nil
@@ -330,7 +309,7 @@ func TestHandle429_OpenAIPersistsCodexSnapshotImmediately(t *testing.T) {
 	headers.Set("x-codex-secondary-reset-after-seconds", "18000")
 	headers.Set("x-codex-secondary-window-minutes", "300")
 
-	svc.handle429(context.Background(), account, headers, nil)
+	svc.handle429(context.Background(), account, headers, nil, "gpt-5.5")
 
 	if repo.rateLimitedID != account.ID {
 		t.Fatalf("rateLimitedID = %d, want %d", repo.rateLimitedID, account.ID)
@@ -366,7 +345,7 @@ func TestHandle429_OpenAINeitherWindowExhausted_UsesSecondsFallback(t *testing.T
 	body := []byte(`{"error":{"type":"rate_limit_exceeded","message":"Rate limit reached, please slow down"}}`)
 
 	before := time.Now()
-	svc.handle429(context.Background(), account, headers, body)
+	svc.handle429(context.Background(), account, headers, body, "gpt-5.5")
 
 	require.Equal(t, account.ID, repo.rateLimitedID, "account should still get a short cooldown so failover budget is not burned")
 	require.False(t, repo.rateLimitResetAt.IsZero())
@@ -391,9 +370,9 @@ func TestHandle429_OpenAISyncsObservedPlanType(t *testing.T) {
 		Type:        AccountTypeOAuth,
 		Credentials: map[string]any{"plan_type": "plus"},
 	}
-	body := []byte(`{"error":{"type":"usage_limit_reached","message":"limit reached","plan_type":"free","resets_at":1777283883}}`)
+	body := []byte(`{"error":{"type":"usage_limit_reached","message":"limit reached","plan_type":"free","resets_at":4102444800}}`)
 
-	svc.handle429(context.Background(), account, http.Header{}, body)
+	svc.handle429(context.Background(), account, http.Header{}, body, "gpt-5.5")
 
 	require.Equal(t, []int64{account.ID}, repo.bulkUpdatedIDs)
 	require.Equal(t, "free", repo.bulkUpdatedPayload.Credentials["plan_type"])
@@ -424,7 +403,7 @@ func TestHandle429_SkipsSparkShadow(t *testing.T) {
 		QuotaDimension:  QuotaDimensionSpark,
 	}
 
-	shadowSvc.handle429(context.Background(), shadow, headers, nil)
+	shadowSvc.handle429(context.Background(), shadow, headers, nil, "gpt-5.5")
 
 	require.Zero(t, shadowRepo.rateLimitedID, "spark shadow must not be SetRateLimited from /responses global 429")
 	require.Empty(t, shadowRepo.updatedExtra, "spark shadow must not get a codex snapshot from /responses 429")
@@ -434,7 +413,7 @@ func TestHandle429_SkipsSparkShadow(t *testing.T) {
 	normalSvc := NewRateLimitService(normalRepo, nil, nil, nil, nil)
 	normal := &Account{ID: 902, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 
-	normalSvc.handle429(context.Background(), normal, headers, nil)
+	normalSvc.handle429(context.Background(), normal, headers, nil, "gpt-5.5")
 
 	require.Equal(t, normal.ID, normalRepo.rateLimitedID, "normal OpenAI OAuth account should still be rate limited")
 }
@@ -625,15 +604,13 @@ func TestHandle429_AnthropicPlatformUnaffected(t *testing.T) {
 	// Verify that Anthropic platform accounts still use the original logic
 	// This test ensures we don't break existing Claude account rate limiting
 
-	svc := &RateLimitService{}
-
 	// Simulate Anthropic 429 headers
 	headers := http.Header{}
 	headers.Set("anthropic-ratelimit-unified-reset", "1737820800") // A future Unix timestamp
 
 	// For Anthropic platform, calculateOpenAI429ResetTime should return nil
 	// because it only handles OpenAI platform
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 
 	// Should return nil since there are no x-codex-* headers
 	if resetAt != nil {
@@ -648,8 +625,6 @@ func TestCalculateOpenAI429ResetTime_UserProvidedScenario(t *testing.T) {
 	// codex_5h_used_percent: 3
 	// codex_5h_reset_after_seconds: 17369 (约4.8小时后重置)
 
-	svc := &RateLimitService{}
-
 	// Simulate headers matching user's data
 	// Note: We need to map the canonical 5h/7d back to primary/secondary
 	// Based on typical OpenAI behavior: primary=7d (larger window), secondary=5h (smaller window)
@@ -662,7 +637,7 @@ func TestCalculateOpenAI429ResetTime_UserProvidedScenario(t *testing.T) {
 	headers.Set("x-codex-secondary-window-minutes", "300") // 5 hours = 300 minutes
 
 	before := time.Now()
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 	after := time.Now()
 
 	if resetAt == nil {
@@ -694,130 +669,14 @@ func TestCalculateOpenAI429ResetTime_5MinFallbackWhenNoReset(t *testing.T) {
 	// Test that we return nil when there's used_percent but no reset_after_seconds
 	// This should cause the caller to use the default 5-minute fallback
 
-	svc := &RateLimitService{}
-
 	headers := http.Header{}
 	headers.Set("x-codex-primary-used-percent", "100")
 	// No reset_after_seconds!
 
-	resetAt := svc.calculateOpenAI429ResetTime(headers)
+	resetAt := calculateOpenAI429ResetTime(headers)
 
 	// Should return nil since there's no reset time available
 	if resetAt != nil {
 		t.Errorf("expected nil when no reset_after_seconds, got %v", resetAt)
 	}
-}
-
-// TestHandle429_OpenAIBodyUsageLimitMarksQuotaDerivedBlock 锁住改动 A 与改动 B 的交界：
-//
-// 改动 A 刻意保留了"额度耗尽信号只在 body、不在 5h/7d header"这条通路——两个窗口都 <100%
-// 时 calculateOpenAI429ResetTime 返回 nil，handle429 降级到 body 的 usage_limit_reached
-// 并按 resets_at 正确封锁。改动 B 的自愈判据恰恰是"两个窗口都 <100% ⇒ 解封"，若不加区分
-// 就会把 A 保留的这条正确封锁推翻。
-//
-// 因此 handle429 必须给 body 派生的封锁打上来源标记，且标记要绑定到本次的 reset_at 代际。
-func TestHandle429_OpenAIBodyUsageLimitMarksQuotaDerivedBlock(t *testing.T) {
-	repo := &openAI429SnapshotRepo{}
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
-	account := &Account{ID: 4711, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
-
-	// header 口径：两个窗口都远未耗尽（上游代理改写头 / plan 级 credit 限制的典型形态）。
-	headers := http.Header{}
-	headers.Set("x-codex-primary-used-percent", "9")
-	headers.Set("x-codex-primary-reset-after-seconds", "500000")
-	headers.Set("x-codex-primary-window-minutes", "10080")
-	headers.Set("x-codex-secondary-used-percent", "21")
-	headers.Set("x-codex-secondary-reset-after-seconds", "9000")
-	headers.Set("x-codex-secondary-window-minutes", "300")
-
-	resetsAt := time.Now().Add(50 * time.Hour).Unix()
-	body := []byte(fmt.Sprintf(`{"error":{"type":"usage_limit_reached","message":"You've hit your usage limit.","resets_at":%d}}`, resetsAt))
-
-	svc.handle429(context.Background(), account, headers, body)
-
-	require.Equal(t, account.ID, repo.rateLimitedID)
-	require.Equal(t, resetsAt, repo.rateLimitResetAt.Unix(),
-		"body-derived usage_limit_reached must still block until resets_at (change A's preserved path)")
-
-	require.Equal(t, openAIRateLimitSourceBodyUsageLimit, repo.updatedExtra[openAIRateLimitSourceExtraKey],
-		"a quota-derived block must be marked so the codex snapshot self-heal skips it")
-	require.Equal(t, time.Unix(resetsAt, 0).UTC().Format(time.RFC3339), repo.updatedExtra[openAIRateLimitSourceResetAtExtraKey],
-		"the marker must be pinned to the generation it describes")
-	// 内存快照也要跟上，否则同一请求链后续读到的还是旧值。
-	require.Equal(t, openAIRateLimitSourceBodyUsageLimit, account.Extra[openAIRateLimitSourceExtraKey])
-
-	// 端到端：把刚写下的这条限流装回账号，自愈判据必须认出它是额度派生的。
-	blocked := &Account{
-		ID:               account.ID,
-		Platform:         PlatformOpenAI,
-		Type:             AccountTypeOAuth,
-		RateLimitedAt:    &repo.rateLimitResetAt,
-		RateLimitResetAt: &repo.rateLimitResetAt,
-		Extra:            account.Extra,
-	}
-	require.True(t, isOpenAIQuotaDerivedRateLimit(blocked))
-}
-
-// TestHandle429_OpenAIWindowExhaustedIsNotMarkedQuotaDerived 反向对照：
-// 由 5h/7d 窗口耗尽写下的封锁不打标记——它本来就该在窗口滚动后被 codex 快照自愈清掉。
-func TestHandle429_OpenAIWindowExhaustedIsNotMarkedQuotaDerived(t *testing.T) {
-	repo := &openAI429SnapshotRepo{}
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
-	account := &Account{ID: 4712, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
-
-	headers := http.Header{}
-	headers.Set("x-codex-primary-used-percent", "100")
-	headers.Set("x-codex-primary-reset-after-seconds", "604800")
-	headers.Set("x-codex-primary-window-minutes", "10080")
-	headers.Set("x-codex-secondary-used-percent", "40")
-	headers.Set("x-codex-secondary-reset-after-seconds", "9000")
-	headers.Set("x-codex-secondary-window-minutes", "300")
-
-	svc.handle429(context.Background(), account, headers, []byte(`{"error":{"type":"usage_limit_reached","resets_at":1}}`))
-
-	require.Equal(t, account.ID, repo.rateLimitedID)
-	require.NotContains(t, repo.updatedExtra, openAIRateLimitSourceExtraKey,
-		"a window-derived block must stay healable by the codex snapshot self-heal")
-}
-
-// TestOpenAIRateLimitSourceFor_GenerationBinding 锁住"陈旧标记不得误导后续判断"：
-// 标记只有在它记录的 reset_at 与账号当前的 rate_limit_reset_at 属于同一代际时才算数。
-func TestOpenAIRateLimitSourceFor_GenerationBinding(t *testing.T) {
-	resetAt := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
-
-	newAccount := func(markerResetAt string) *Account {
-		reset := resetAt
-		return &Account{
-			ID:               5001,
-			Platform:         PlatformOpenAI,
-			Type:             AccountTypeOAuth,
-			RateLimitResetAt: &reset,
-			Extra: map[string]any{
-				openAIRateLimitSourceExtraKey:        openAIRateLimitSourceBodyUsageLimit,
-				openAIRateLimitSourceResetAtExtraKey: markerResetAt,
-			},
-		}
-	}
-
-	require.Equal(t, openAIRateLimitSourceBodyUsageLimit,
-		openAIRateLimitSourceFor(newAccount(resetAt.Format(time.RFC3339))),
-		"marker for the current generation must be honoured")
-
-	require.Empty(t, openAIRateLimitSourceFor(newAccount(resetAt.Add(-time.Hour).Format(time.RFC3339))),
-		"a marker left over from an older generation must be ignored")
-
-	require.Empty(t, openAIRateLimitSourceFor(newAccount("")),
-		"an unparsable marker timestamp must be ignored")
-
-	// 限流已被清除：即便 Extra 里还留着标记也不得生效。
-	noLimit := newAccount(resetAt.Format(time.RFC3339))
-	noLimit.RateLimitResetAt = nil
-	require.Empty(t, openAIRateLimitSourceFor(noLimit))
-
-	// 清除动作写下的 null 值必须被读作"无标记"。
-	cleared := newAccount(resetAt.Format(time.RFC3339))
-	for k, v := range openAIRateLimitSourceClearUpdates() {
-		cleared.Extra[k] = v
-	}
-	require.Empty(t, openAIRateLimitSourceFor(cleared))
 }

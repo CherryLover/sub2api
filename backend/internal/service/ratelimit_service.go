@@ -363,7 +363,10 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		fableCreditsRequired := s.persistAnthropicFableCreditsRequired(ctx, account, headers, responseBody, firstRequestedModel(requestedModel))
 		// 7d_oi 是 Fable 模型专属的 7d 窗口：只标记模型级限流，账号对其他模型仍可调度。
 		fableLimited := s.persistAnthropicFableWindowLimit(ctx, account, headers)
-		if s.persistAnthropicExhaustedWindowLimit(ctx, account, headers) {
+		// 5h / 7d 窗口耗尽同样只冷却本次模型（按窗口 reset 原样冷却），
+		// 且必须先于管理员配置的 429 临时停调规则，否则宽泛关键词会把它缩短成本地暂停。
+		if selectAnthropicExhaustedWindow(headers, time.Now()) != nil {
+			s.handle429(ctx, account, headers, responseBody, requestedModel...)
 			return false
 		}
 		if fableCreditsRequired || fableLimited {
@@ -372,16 +375,14 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	}
 
 	// OpenAI 独立额度池（目前只有 codex_bengalfox / gpt-5.3-codex-spark）的 429：
-	// 只写「账号 × 模型」级限流，绝不整号。决策骨架照抄上面 Anthropic 7d_oi 的写法 ——
-	// 命中模型级就立刻 return，不给任何整号分支 fall through 的机会。
+	// 与所有 429 一样只写「账号 × 模型」级冷却，这里只是把它提到临时停调规则之前。
 	//
 	// 位置必须早于 tryTempUnschedulable：管理员配置的 429 关键词规则是账号级的，
 	// 一条宽泛的 "rate limit" 规则会把整号停调，等价于本次要修的故障本身。
 	// 详见 openAIDedicatedQuotaPoolModels 头部记录的 2026-09-10 线上故障。
-	if statusCode == http.StatusTooManyRequests && account.Platform == PlatformOpenAI {
-		if s.handleOpenAIDedicatedQuotaPool429(ctx, account, headers, responseBody, tempUnschedulableModel(ctx, requestedModel)) {
-			return false
-		}
+	if statusCode == http.StatusTooManyRequests && openAIDedicatedQuotaPoolScope(account, tempUnschedulableModel(ctx, requestedModel)) != "" {
+		s.handle429(ctx, account, headers, responseBody, requestedModel...)
+		return false
 	}
 
 	// 先尝试临时不可调度规则（401 仅限非凭据级且命中显式模型级规则）
@@ -558,7 +559,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		s.handle429(ctx, account, headers, responseBody, requestedModel...)
 		shouldDisable = false
 	case 529:
-		s.handle529(ctx, account)
+		s.handle529(ctx, account, headers, responseBody, requestedModel...)
 		shouldDisable = false
 	default:
 		// 自定义错误码启用时：在列表中的错误码都应该停止调度
@@ -570,7 +571,11 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			s.handleCustomErrorCode(ctx, account, statusCode, msg)
 			shouldDisable = true
 		} else if statusCode >= 500 {
-			// 未启用自定义错误码时：仅记录5xx错误
+			// 未启用自定义错误码时：5xx 过载（server_is_overloaded 等）或带上游等待时间的 5xx
+			// 与 429 同等对待——只冷却本次模型；其余 5xx 仅记录。
+			if IsUpstreamThrottle(statusCode, headers, responseBody) {
+				s.ApplyModelCooldown(ctx, account, tempUnschedulableModel(ctx, requestedModel), UpstreamThrottle{StatusCode: statusCode, Headers: headers, Body: responseBody})
+			}
 			slog.Warn("account_upstream_error", "account_id", account.ID, "status_code", statusCode)
 			shouldDisable = false
 		}
@@ -938,17 +943,6 @@ func (s *RateLimitService) setGeminiUsageTotals(accountID int64, windowStart, no
 	}
 }
 
-// GeminiCooldown returns the fallback cooldown duration for Gemini 429s based on tier.
-func (s *RateLimitService) GeminiCooldown(ctx context.Context, account *Account) time.Duration {
-	if account == nil {
-		return 5 * time.Minute
-	}
-	if s.geminiQuotaService == nil {
-		return 5 * time.Minute
-	}
-	return s.geminiQuotaService.CooldownForAccount(ctx, account)
-}
-
 // handleAuthError 处理认证类错误(401/403)，停止账号调度
 func (s *RateLimitService) handleAuthError(ctx context.Context, account *Account, errorMsg string) {
 	s.notifyAccountSchedulingBlocked(account, time.Time{}, "auth_error")
@@ -999,8 +993,9 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	// Keep the normal 403 failover signal (true), but never feed this exact message
 	// into the escalating 403 counter that can permanently mark the account error.
 	if isCNProviderConcurrencyLimit403(account, upstreamMsg) {
+		// 并发上限是节流：只冷却本次 (账号, 模型)，不停调账号（请求仍按 403 换号）。
 		s.handleCNProviderConcurrencyLimit403(ctx, account)
-		return true
+		return false
 	}
 	// 国产供应商与 openai 同口径:HTML 403(CDN/代理拦截页)不构成账号失效证据,
 	// 且 403 在 failover 状态集里会被逐账号重放——直接 SetError 会让一个坏请求/
@@ -1197,256 +1192,49 @@ func (s *RateLimitService) handleCustomErrorCode(ctx context.Context, account *A
 	slog.Warn("account_disabled_custom_error", "account_id", account.ID, "status_code", statusCode, "error", errorMsg)
 }
 
-// handle429 处理429限流错误
-// 解析响应头获取重置时间，标记账号为限流状态
+// handle429 处理 429：只冷却 (账号, 模型)，绝不整号。
 //
-// requestedModel 是可变参数而不是必填参数，只是为了不破坏既有调用方；语义上它是必需的：
-// 没有模型名就无法区分"这次 429 打在独立额度池上"还是"整号额度用尽"，而这正是
-// 2026-09-10 线上故障的根因 —— 老签名里根本没有 model 参数，只看响应头/响应体，
-// 看到"额度用尽"就 SetRateLimited(整号)。调用方应尽量显式传入映射后的上游模型名。
+// 冷却时长 = ParseUpstreamRetryAfter 解析出的上游等待（Retry-After、错误体 resets_*、
+// 耗尽的 x-codex / anthropic 窗口 ...）原样采用；解析不到时用默认冷却（5s）。
+// requestedModel 语义上必填：没有模型名就无法确定冷却 scope，此时只记日志不冷却。
 func (s *RateLimitService) handle429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel ...string) {
-	// Spark 影子：限流/熔断状态 100% 由 QueryUsage(/wham/usage body 的 codex_bengalfox)驱动。
-	// /responses 的 429 携带的 x-codex-*/usage_limit_reached 是 global codex 道(plan/spec §8),
-	// 套到影子会把 spark 误耦合到 global 窗口——即便 spark 仍有配额也会被冷却到 global reset,
-	// 单影子场景直接变成无可用账号(外审第8轮 P1)。整段跳过;影子的 codex_* 仅由 account_usage 的
-	// QueryUsage→persistOpenAICodexProbeSnapshot 维护,枯竭由调度守卫处理。
+	// Spark 影子：限流/熔断状态 100% 由 QueryUsage(/wham/usage body 的 codex_bengalfox)驱动，
+	// /responses 429 携带的 global codex 道信号不得套到影子上（外审第8轮 P1）。
 	if account.IsShadow() {
 		return
 	}
-	// 独立额度池（codex_bengalfox / gpt-5.3-codex-spark）的 429 只代表这个池的配额
-	// 用完了，账号的主池（gpt-5.5 / gpt-6-astra / gpt-5.6-* 共用）可能一点没动。
-	// 必须在所有整号分支之前判定并 return。HandleUpstreamError 里已经拦过一道，
-	// 这里是直接调用 handle429 的路径的兜底 —— 两处都命中时第一处已 return，不会重复写。
-	if s.handleOpenAIDedicatedQuotaPool429(ctx, account, headers, responseBody, tempUnschedulableModel(ctx, requestedModel)) {
+	// 国产供应商（kimi/zhipu/deepseek）：余额不足 → 临时停调（账号状态，不属于限流）。
+	// Coding Plan 窗口耗尽由周期额度探测 + 调度阈值停调（账号额度状态）处理，这里与普通
+	// 429 一样只做模型级冷却。
+	if account.IsCNProvider() && s.applyCNProviderReactive429(ctx, account, responseBody) {
 		return
 	}
-	// 国产供应商（kimi/zhipu/deepseek）的 429 走专用可恢复路径：余额不足 → 临时停调，
-	// Coding Plan 窗口耗尽 → 冷却到快照重置点。未命中则继续默认 429 逻辑。
-	if account.IsCNProvider() {
-		if s.applyCNProviderReactive429(ctx, account, headers, responseBody) {
-			return
-		}
-	}
-	// 1. OpenAI 平台：优先尝试解析 x-codex-* 响应头（用于 rate_limit_exceeded）
 	if account.Platform == PlatformOpenAI {
 		persistOpenAI429PlanType(ctx, s.accountRepo, account, responseBody)
 		s.persistOpenAICodexSnapshot(ctx, account, headers)
-		if resetAt := s.calculateOpenAI429ResetTime(headers); resetAt != nil {
-			s.notifyAccountSchedulingBlocked(account, *resetAt, "429")
-			if err := s.accountRepo.SetRateLimited(ctx, account.ID, *resetAt); err != nil {
-				slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
-				return
-			}
-			slog.Info("openai_account_rate_limited", "account_id", account.ID, "reset_at", *resetAt)
-			return
-		}
 	}
+	if account.Platform == PlatformAnthropic {
+		s.markAnthropicSessionWindowRejected(ctx, account, headers)
+	}
+	s.ApplyModelCooldown(ctx, account, tempUnschedulableModel(ctx, requestedModel), UpstreamThrottle{
+		StatusCode: http.StatusTooManyRequests,
+		Headers:    headers,
+		Body:       responseBody,
+	})
+}
 
-	// 2. Anthropic 平台：尝试解析 per-window 头（5h / 7d），选择实际触发的窗口
-	if result := calculateAnthropic429ResetTime(headers); result != nil {
-		s.notifyAccountSchedulingBlocked(account, result.resetAt, "429")
-		if err := s.accountRepo.SetRateLimited(ctx, account.ID, result.resetAt); err != nil {
-			slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
-			return
-		}
-
-		// 更新 session window：优先使用 5h-reset 头精确计算，否则从 resetAt 反推
-		windowEnd := result.resetAt
-		if result.fiveHourReset != nil {
-			windowEnd = *result.fiveHourReset
-		}
-		windowStart := windowEnd.Add(-5 * time.Hour)
-		if err := s.accountRepo.UpdateSessionWindow(ctx, account.ID, &windowStart, &windowEnd, "rejected"); err != nil {
-			slog.Warn("rate_limit_update_session_window_failed", "account_id", account.ID, "error", err)
-		}
-
-		slog.Info("anthropic_account_rate_limited", "account_id", account.ID, "reset_at", result.resetAt, "reset_in", time.Until(result.resetAt).Truncate(time.Second))
+// markAnthropicSessionWindowRejected 在 5h 窗口被拒时记录 session window（仅展示用途）。
+func (s *RateLimitService) markAnthropicSessionWindowRejected(ctx context.Context, account *Account, headers http.Header) {
+	if !isAnthropic5hRejected(headers) && !isAnthropicWindowExceeded(headers, "5h") {
 		return
 	}
-
-	// 3. 尝试从响应头解析重置时间（Anthropic 聚合头，向后兼容）
-	resetTimestamp := headers.Get("anthropic-ratelimit-unified-reset")
-
-	// 4. 如果响应头没有，尝试从响应体解析（OpenAI usage_limit_reached, Gemini）
-	if resetTimestamp == "" {
-		switch account.Platform {
-		case PlatformOpenAI:
-			// 尝试解析 OpenAI 的 usage_limit_reached 错误
-			if resetAt := parseOpenAIRateLimitResetTime(responseBody); resetAt != nil {
-				resetTime := time.Unix(*resetAt, 0)
-				s.notifyAccountSchedulingBlocked(account, resetTime, "429")
-				if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetTime); err != nil {
-					slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
-					return
-				}
-				// 这是"额度耗尽"信号，且它只存在于 body 里（5h/7d header 可能仍显示 <100%：
-				// plan 级 credit 限制、per-model 周限、上游代理改写头、舍入到 99.9）。
-				// 打上来源标记，否则 usage 刷新时的 codex 快照自愈会把这条正确封锁当成
-				// "窗口没耗尽 → 误封"给清掉，账号立刻回池再撞 429（见函数注释）。
-				markOpenAIQuotaDerivedRateLimit(ctx, s.accountRepo, account, resetTime)
-				slog.Info("account_rate_limited", "account_id", account.ID, "platform", account.Platform, "reset_at", resetTime, "reset_in", time.Until(resetTime).Truncate(time.Second))
-				return
-			}
-		case PlatformGemini, PlatformAntigravity:
-			// 尝试解析 Gemini 格式（用于其他平台）
-			if resetAt := ParseGeminiRateLimitResetTime(responseBody); resetAt != nil {
-				resetTime := time.Unix(*resetAt, 0)
-				s.notifyAccountSchedulingBlocked(account, resetTime, "429")
-				if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetTime); err != nil {
-					slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
-					return
-				}
-				slog.Info("account_rate_limited", "account_id", account.ID, "platform", account.Platform, "reset_at", resetTime, "reset_in", time.Until(resetTime).Truncate(time.Second))
-				return
-			}
-		}
-
-		// Anthropic 平台：没有限流重置时间的 429 可能是非真实限流（如 Extra usage required），
-		// 不适合按 5h/7d 窗口长时间封禁；但完全不标记会导致账号永不冷却，
-		// 调度器让每个请求反复撞同一批持续 429 的账号（failover 预算被白白烧掉，
-		// 客户端稳定收到 429）。因此同样走可配置的秒级兜底回避，管理端可调大或关闭。
-		if account.Platform == PlatformAnthropic {
-			slog.Warn("rate_limit_429_no_reset_time",
-				"account_id", account.ID,
-				"platform", account.Platform,
-				"reason", "no rate limit reset time in headers, likely not a real rate limit")
-			s.apply429FallbackRateLimit(ctx, account, "anthropic_no_reset_time")
-			return
-		}
-
-		// 其他平台：没有重置时间，使用可配置的秒级默认回避，避免误伤长时间不可调度。
-		s.apply429FallbackRateLimit(ctx, account, "no_reset_time")
+	windowEnd, ok := parseAnthropicWindowReset(headers, "5h", time.Now())
+	if !ok {
 		return
 	}
-
-	// 解析Unix时间戳
-	ts, err := strconv.ParseInt(resetTimestamp, 10, 64)
-	if err != nil {
-		slog.Warn("rate_limit_reset_parse_failed", "reset_timestamp", resetTimestamp, "error", err)
-		s.apply429FallbackRateLimit(ctx, account, "reset_parse_failed")
-		return
-	}
-
-	resetAt := time.Unix(ts, 0)
-
-	// 标记限流状态
-	s.notifyAccountSchedulingBlocked(account, resetAt, "429")
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
-		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
-		return
-	}
-
-	// 根据重置时间反推5h窗口
-	windowEnd := resetAt
-	windowStart := resetAt.Add(-5 * time.Hour)
+	windowStart := windowEnd.Add(-5 * time.Hour)
 	if err := s.accountRepo.UpdateSessionWindow(ctx, account.ID, &windowStart, &windowEnd, "rejected"); err != nil {
 		slog.Warn("rate_limit_update_session_window_failed", "account_id", account.ID, "error", err)
-	}
-
-	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
-}
-
-const openAIDedicatedQuotaPoolRateLimitReason = "openai_dedicated_quota_pool_rate_limited"
-
-// handleOpenAIDedicatedQuotaPool429 把「打在独立额度池上的 429」收敛成
-// 「账号 × 模型」级限流，返回 true 表示本次 429 已经处理完毕，调用方必须立刻 return，
-// 绝不能再走任何 SetRateLimited(整号) 的分支。
-//
-// 【为什么必须这样】
-// 上游的额度是按池组织的：主池 rate_limit 被 gpt-5.5 / gpt-6-astra / gpt-5.6-* 共用，
-// 附加池 codex_bengalfox 只服务 gpt-5.3-codex-spark。spark 池打满时账号的主池可能只用了
-// 1%，此时把账号整体限流，等于用一个附加池的耗尽把整个号池打空 —— 2026-09-10 线上
-// 就是这样在 5 分钟内产生 230+ 次 503「无可用账号」的（详见
-// openAIDedicatedQuotaPoolModels 头部注释）。
-//
-// 【持久化失败也不得升级成整号限流】
-// 一次 jsonb_set 写失败只说明这条限流没落库，并不能把"这次 429 只影响一个池"这个
-// 已知事实推翻。写失败照样返回 true，与 persistAnthropicFableCreditsRequired 的处理一致。
-// 代价是这个池短时间内会被再撞几次；把它升级成整号限流的代价是所有模型立刻全挂。
-func (s *RateLimitService) handleOpenAIDedicatedQuotaPool429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel string) bool {
-	if s == nil || s.accountRepo == nil || account == nil {
-		return false
-	}
-	// Spark 影子账号除外：它的限流状态 100% 由 QueryUsage(/wham/usage 的 codex_bengalfox 道)
-	// 驱动，不接受 /responses 429 的任何推断（同 handle429 顶部的影子守卫，外审第8轮 P1）。
-	// 返回 false 而不是 true：影子走到这里之后仍然由 handle429 的影子守卫整体跳过，
-	// 行为与改动前完全一致。
-	if account.IsShadow() {
-		return false
-	}
-	scope := openAIDedicatedQuotaPoolScope(account, requestedModel)
-	if scope == "" {
-		return false
-	}
-
-	resetAt, ok := s.openAIDedicatedQuotaPool429ResetAt(ctx, account, headers, responseBody)
-	if !ok {
-		// 管理端关掉了 429 兜底冷却，且上游没给任何可用的重置时间：与整号路径
-		// （apply429FallbackRateLimit）保持一致，不写任何限流。但依旧返回 true，
-		// 因为"这次 429 只影响一个池"与"要不要冷却"是两件事，不能借机整号。
-		slog.Info("openai_dedicated_quota_pool_429_cooldown_ignored",
-			"account_id", account.ID,
-			"scope", scope)
-		return true
-	}
-
-	// 只写 accounts.extra.model_rate_limits[scope]，完全不碰 accounts.rate_limit_reset_at。
-	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, scope, resetAt, openAIDedicatedQuotaPoolRateLimitReason); err != nil {
-		slog.Warn("openai_dedicated_quota_pool_rate_limit_set_failed",
-			"account_id", account.ID,
-			"scope", scope,
-			"reset_at", resetAt,
-			"error", err)
-		return true
-	}
-	slog.Info("openai_dedicated_quota_pool_model_rate_limited",
-		"account_id", account.ID,
-		"scope", scope,
-		"reset_at", resetAt,
-		"reset_in", time.Until(resetAt).Truncate(time.Second))
-	return true
-}
-
-// openAIDedicatedQuotaPool429ResetAt 解析独立额度池 429 的冷却截止时间。
-// 优先级：Retry-After → 响应体的 resets_at / resets_in_seconds → x-codex-* 窗口耗尽头
-// → 管理端可配的秒级 429 兜底冷却。ok=false 表示管理端关闭了兜底且上游没给时间。
-//
-// x-codex-* 放最后是有意的：那组头描述的是账号的 global codex 窗口（主池），不是这个
-// 附加池的额度；只有当 calculateOpenAI429ResetTime 判定某个窗口真的耗尽（used>=100）
-// 时它才返回非 nil，才有参考价值。上游给的 Retry-After / body resets_at 才是针对
-// 这次被拒请求的，因此排在前面。
-func (s *RateLimitService) openAIDedicatedQuotaPool429ResetAt(ctx context.Context, account *Account, headers http.Header, responseBody []byte) (time.Time, bool) {
-	now := time.Now()
-	if resetAt := parseRetryAfterResetTime(headers, now); resetAt != nil && resetAt.After(now) {
-		return *resetAt, true
-	}
-	if resetUnix := parseOpenAIRateLimitResetTime(responseBody); resetUnix != nil {
-		if resetAt := time.Unix(*resetUnix, 0); resetAt.After(now) {
-			return resetAt, true
-		}
-	}
-	if resetAt := calculateOpenAI429ResetTime(headers); resetAt != nil && resetAt.After(now) {
-		return *resetAt, true
-	}
-	cooldown, enabled := s.get429FallbackCooldown(ctx, account)
-	if !enabled {
-		return time.Time{}, false
-	}
-	return now.Add(cooldown), true
-}
-
-func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {
-	cooldown, enabled := s.get429FallbackCooldown(ctx, account)
-	if !enabled {
-		slog.Info("rate_limit_429_fallback_ignored", "account_id", account.ID, "platform", account.Platform, "reason", reason)
-		return
-	}
-
-	resetAt := time.Now().Add(cooldown)
-	slog.Warn("rate_limit_429_fallback_used", "account_id", account.ID, "platform", account.Platform, "reason", reason, "using_default", cooldown.String())
-	s.notifyAccountSchedulingBlocked(account, resetAt, "429_fallback")
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
-		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 	}
 }
 
@@ -1552,16 +1340,6 @@ func codexPercentForLog(p *float64) float64 {
 	return *p
 }
 
-func (s *RateLimitService) calculateOpenAI429ResetTime(headers http.Header) *time.Time {
-	return calculateOpenAI429ResetTime(headers)
-}
-
-// anthropic429Result holds the parsed Anthropic 429 rate-limit information.
-type anthropic429Result struct {
-	resetAt       time.Time  // The correct reset time to use for SetRateLimited
-	fiveHourReset *time.Time // 5h window reset timestamp (for session window calculation), nil if not available
-}
-
 type anthropicWindowLimit struct {
 	window  string
 	resetAt time.Time
@@ -1627,54 +1405,6 @@ func parseAnthropicResetTimestamp(raw string, now time.Time, maxAge time.Duratio
 		return time.Time{}, false
 	}
 	return resetAt, true
-}
-
-func shouldPersistAnthropicWindowLimit(account *Account, limit *anthropicWindowLimit, now time.Time) bool {
-	if account == nil || limit == nil || !limit.resetAt.After(now) {
-		return false
-	}
-	if account.RateLimitResetAt == nil {
-		return true
-	}
-	if !account.RateLimitResetAt.After(now) {
-		return true
-	}
-	return limit.resetAt.After(*account.RateLimitResetAt)
-}
-
-func (s *RateLimitService) persistAnthropicExhaustedWindowLimit(ctx context.Context, account *Account, headers http.Header) bool {
-	if s == nil || s.accountRepo == nil || account == nil {
-		return false
-	}
-	now := time.Now()
-	limit := selectAnthropicExhaustedWindow(headers, now)
-	if limit == nil {
-		return false
-	}
-	if !shouldPersistAnthropicWindowLimit(account, limit, now) {
-		slog.Info("anthropic_window_rate_limit_kept",
-			"account_id", account.ID,
-			"window", limit.window,
-			"reset_at", limit.resetAt,
-			"existing_reset_at", account.RateLimitResetAt)
-		return true
-	}
-
-	s.notifyAccountSchedulingBlocked(account, limit.resetAt, limit.reason)
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, limit.resetAt); err != nil {
-		slog.Warn("anthropic_window_rate_limit_set_failed",
-			"account_id", account.ID,
-			"window", limit.window,
-			"reset_at", limit.resetAt,
-			"error", err)
-		return true
-	}
-	slog.Info("anthropic_window_rate_limited",
-		"account_id", account.ID,
-		"window", limit.window,
-		"reset_at", limit.resetAt,
-		"reset_in", time.Until(limit.resetAt).Truncate(time.Second))
-	return true
 }
 
 const (
@@ -1795,69 +1525,6 @@ func (s *RateLimitService) persistAnthropicFableWindowLimit(ctx context.Context,
 	return true
 }
 
-// calculateAnthropic429ResetTime parses Anthropic's per-window rate-limit headers
-// to determine which window (5h or 7d) actually triggered the 429.
-//
-// Headers used:
-//   - anthropic-ratelimit-unified-5h-utilization / anthropic-ratelimit-unified-5h-surpassed-threshold
-//   - anthropic-ratelimit-unified-5h-reset
-//   - anthropic-ratelimit-unified-7d-utilization / anthropic-ratelimit-unified-7d-surpassed-threshold
-//   - anthropic-ratelimit-unified-7d-reset
-//
-// Returns nil when the per-window headers are absent (caller should fall back to
-// the aggregated anthropic-ratelimit-unified-reset header).
-func calculateAnthropic429ResetTime(headers http.Header) *anthropic429Result {
-	reset5hStr := headers.Get("anthropic-ratelimit-unified-5h-reset")
-	reset7dStr := headers.Get("anthropic-ratelimit-unified-7d-reset")
-
-	if reset5hStr == "" && reset7dStr == "" {
-		return nil
-	}
-
-	var reset5h, reset7d *time.Time
-	if ts, err := strconv.ParseInt(reset5hStr, 10, 64); err == nil {
-		t := time.Unix(ts, 0)
-		reset5h = &t
-	}
-	if ts, err := strconv.ParseInt(reset7dStr, 10, 64); err == nil {
-		t := time.Unix(ts, 0)
-		reset7d = &t
-	}
-
-	is5hExceeded := isAnthropicWindowExceeded(headers, "5h")
-	is7dExceeded := isAnthropicWindowExceeded(headers, "7d")
-
-	slog.Info("anthropic_429_window_analysis",
-		"is_5h_exceeded", is5hExceeded,
-		"is_7d_exceeded", is7dExceeded,
-		"reset_5h", reset5hStr,
-		"reset_7d", reset7dStr,
-	)
-
-	// Select the correct reset time based on which window(s) are exceeded.
-	var chosen *time.Time
-	switch {
-	case is5hExceeded && is7dExceeded:
-		// Both exceeded → prefer 7d (longer cooldown), fall back to 5h
-		chosen = reset7d
-		if chosen == nil {
-			chosen = reset5h
-		}
-	case is5hExceeded:
-		chosen = reset5h
-	case is7dExceeded:
-		chosen = reset7d
-	default:
-		// Neither flag clearly exceeded — pick the sooner reset as best guess
-		chosen = pickSooner(reset5h, reset7d)
-	}
-
-	if chosen == nil {
-		return nil
-	}
-	return &anthropic429Result{resetAt: *chosen, fiveHourReset: reset5h}
-}
-
 // isAnthropicWindowExceeded checks whether a given Anthropic rate-limit window
 // (e.g. "5h" or "7d") has been exceeded, using utilization and surpassed-threshold headers.
 func isAnthropicWindowExceeded(headers http.Header, window string) bool {
@@ -1877,22 +1544,6 @@ func isAnthropicWindowExceeded(headers http.Header, window string) bool {
 	}
 
 	return false
-}
-
-// pickSooner returns whichever of the two time pointers is earlier.
-// If only one is non-nil, it is returned. If both are nil, returns nil.
-func pickSooner(a, b *time.Time) *time.Time {
-	switch {
-	case a != nil && b != nil:
-		if a.Before(*b) {
-			return a
-		}
-		return b
-	case a != nil:
-		return a
-	default:
-		return b
-	}
 }
 
 func (s *RateLimitService) persistOpenAICodexSnapshot(ctx context.Context, account *Account, headers http.Header) {
@@ -2093,131 +1744,14 @@ func persistOpenAI429PlanType(ctx context.Context, repo AccountRepository, accou
 	slog.Info("openai_429_plan_type_synced", "account_id", account.ID, "previous_plan_type", current, "plan_type", planType)
 }
 
-// OpenAI 账号级限流的"来源标记"。写在 Extra 上，与写入时的 rate_limit_reset_at 绑定。
-//
-// 存在的理由：OpenAI 的额度耗尽信号有两条互不重叠的通路 ——
-//   - x-codex-*-used-percent 响应头（5h/7d 套餐窗口），由 calculateOpenAI429ResetTime 处理；
-//   - 响应体的 usage_limit_reached（resets_at / resets_in_seconds）。
-//
-// 后者在 header 显示两个窗口都 <100% 时照样会出现（plan 级 credit 限制、per-model 周限、
-// 上游代理改写/丢失 header、header 舍入到 99.9…）。而 codex 快照自愈
-// (AccountUsageService.clearOpenAIRateLimitIfCodexSnapshotHealthy) 的判据恰恰是
-// "两个窗口都 <100% ⇒ 这不是额度问题 ⇒ 解封"。没有标记的话，body 派生的正确封锁会在下一次
-// usage 刷新时被自愈推翻，账号回池 → 立刻再撞 429 → 再封 → 再解，稳定打摆子。
-const (
-	openAIRateLimitSourceExtraKey        = "openai_rate_limit_source"
-	openAIRateLimitSourceResetAtExtraKey = "openai_rate_limit_source_reset_at"
-
-	// openAIRateLimitSourceBodyUsageLimit 表示本次封锁来自 body 的 usage_limit_reached，
-	// 即真实的额度耗尽，codex 窗口快照无权推翻它。
-	openAIRateLimitSourceBodyUsageLimit = "body_usage_limit"
-)
-
-// markOpenAIQuotaDerivedRateLimit 把"本次封锁是额度派生的"记到账号 Extra 上。
-//
-// 标记连同它所描述的 rate_limit_reset_at 一起写入：读取方 (openAIRateLimitSourceFor)
-// 只在标记的 reset_at 与账号当前的 rate_limit_reset_at 属于同一代际时才认这个标记。
-// 这样任何"限流被重写/被清除后重新写入"的场景都会让旧标记自动失效，不会留下一个陈旧值
-// 长期挡住后续本该发生的自愈。
-func markOpenAIQuotaDerivedRateLimit(ctx context.Context, repo AccountRepository, account *Account, resetAt time.Time) {
-	if repo == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
-		return
-	}
-	// spark 影子：其限流状态只由 /wham/usage 的 bengalfox 道维护，global 道的 429 不该在
-	// 影子行上留下任何痕迹（与 persistOpenAI429PlanType 同一条影子防线）。
-	// handle429 顶部已提前 return，这里只是纵深防御。
-	if account.IsShadow() {
-		return
-	}
-
-	stamp := resetAt.UTC().Format(time.RFC3339)
-	updates := map[string]any{
-		openAIRateLimitSourceExtraKey:        openAIRateLimitSourceBodyUsageLimit,
-		openAIRateLimitSourceResetAtExtraKey: stamp,
-	}
-	if err := repo.UpdateExtra(ctx, account.ID, updates); err != nil {
-		slog.Warn("openai_rate_limit_source_mark_failed", "account_id", account.ID, "reset_at", stamp, "error", err)
-		return
-	}
-	mergeAccountExtra(account, updates)
-}
-
-// openAIRateLimitSourceFor 返回账号"当前这一代"限流的来源标记，无标记或代际不匹配时返回 ""。
-func openAIRateLimitSourceFor(account *Account) string {
-	if account == nil || account.RateLimitResetAt == nil || len(account.Extra) == 0 {
-		return ""
-	}
-	source, _ := account.Extra[openAIRateLimitSourceExtraKey].(string)
-	source = strings.TrimSpace(source)
-	if source == "" {
-		return ""
-	}
-	stamped := parseExtraTime(account.Extra[openAIRateLimitSourceResetAtExtraKey])
-	if stamped.IsZero() {
-		return ""
-	}
-	// 秒级比较：body 的 resets_at 本就是整秒，而 Postgres timestamptz 只保到微秒，
-	// 往返之后纳秒位不可靠。
-	if !stamped.Truncate(time.Second).Equal(account.RateLimitResetAt.UTC().Truncate(time.Second)) {
-		return ""
-	}
-	return source
-}
-
-// isOpenAIQuotaDerivedRateLimit 报告账号当前的限流是否由 body 的额度耗尽信号写入。
-// 这类封锁不允许被 codex 5h/7d 窗口快照自愈清除。
-func isOpenAIQuotaDerivedRateLimit(account *Account) bool {
-	return openAIRateLimitSourceFor(account) == openAIRateLimitSourceBodyUsageLimit
-}
-
-// openAIRateLimitSourceClearUpdates 返回"抹掉来源标记"的 Extra 更新。
-// 清除限流时必须一并调用，避免陈旧标记误导后续判断。
-func openAIRateLimitSourceClearUpdates() map[string]any {
-	return map[string]any{
-		openAIRateLimitSourceExtraKey:        nil,
-		openAIRateLimitSourceResetAtExtraKey: nil,
-	}
-}
-
-// handle529 处理529过载错误
-// 根据配置决定是否暂停账号调度及冷却时长
-func (s *RateLimitService) handle529(ctx context.Context, account *Account) {
-	var settings *OverloadCooldownSettings
-	if s.settingService != nil {
-		var err error
-		settings, err = s.settingService.GetOverloadCooldownSettings(ctx)
-		if err != nil {
-			slog.Warn("overload_settings_read_failed", "account_id", account.ID, "error", err)
-			settings = nil
-		}
-	}
-	// 回退到配置文件
-	if settings == nil {
-		cooldown := s.cfg.RateLimit.OverloadCooldownMinutes
-		if cooldown <= 0 {
-			cooldown = 10
-		}
-		settings = &OverloadCooldownSettings{Enabled: true, CooldownMinutes: cooldown}
-	}
-
-	if !settings.Enabled {
-		slog.Info("account_529_ignored", "account_id", account.ID, "reason", "overload_cooldown_disabled")
-		return
-	}
-
-	cooldownMinutes := settings.CooldownMinutes
-	if cooldownMinutes <= 0 {
-		cooldownMinutes = 10
-	}
-
-	until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
-	s.notifyAccountSchedulingBlocked(account, until, "529")
-	if err := s.accountRepo.SetOverloaded(ctx, account.ID, until); err != nil {
-		slog.Warn("overload_set_failed", "account_id", account.ID, "error", err)
-		return
-	}
-
-	slog.Info("account_overloaded", "account_id", account.ID, "until", until)
+// handle529 处理 529 过载：与 429 一样只冷却 (账号, 模型)，时长取上游等待或默认冷却。
+func (s *RateLimitService) handle529(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel ...string) {
+	s.ApplyModelCooldown(ctx, account, tempUnschedulableModel(ctx, requestedModel), UpstreamThrottle{
+		StatusCode: 529,
+		Headers:    headers,
+		Body:       responseBody,
+		Reason:     ModelCooldownReasonUpstream529,
+	})
 }
 
 // UpdateSessionWindow 从成功响应更新5h窗口状态并采样可用的额度窗口。
@@ -2302,13 +1836,6 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 
 	// 被动采样：从响应头收集 5h + 7d + 7d_oi utilization，合并为一次 DB 写入
 	s.samplePassiveUsageFromHeaders(ctx, account, headers)
-
-	// 如果状态为allowed且之前有限流，说明窗口已重置，清除限流状态
-	if status == "allowed" && account.IsRateLimited() {
-		if err := s.ClearRateLimit(ctx, account.ID); err != nil {
-			slog.Warn("rate_limit_clear_failed", "account_id", account.ID, "error", err)
-		}
-	}
 }
 
 // samplePassiveUsageFromHeaders 从 Anthropic 响应头收集 5h/7d/7d_oi 的

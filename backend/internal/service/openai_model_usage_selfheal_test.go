@@ -491,12 +491,6 @@ func (r *openAIModelSelfHealRepo) ClearModelRateLimitIfObserved(_ context.Contex
 	return true, nil
 }
 
-// 账号级写入口：自愈绝不允许碰它们，调用即记账，测试断言必须为空。
-func (r *openAIModelSelfHealRepo) SetRateLimited(_ context.Context, _ int64, _ time.Time) error {
-	r.recordAccountLevelCall("SetRateLimited")
-	return nil
-}
-
 func (r *openAIModelSelfHealRepo) ClearRateLimit(_ context.Context, _ int64) error {
 	r.recordAccountLevelCall("ClearRateLimit")
 	return nil
@@ -505,11 +499,6 @@ func (r *openAIModelSelfHealRepo) ClearRateLimit(_ context.Context, _ int64) err
 func (r *openAIModelSelfHealRepo) ClearOpenAIRateLimitIfObserved(_ context.Context, _ int64, _, _ time.Time) (bool, error) {
 	r.recordAccountLevelCall("ClearOpenAIRateLimitIfObserved")
 	return false, nil
-}
-
-func (r *openAIModelSelfHealRepo) SetOverloaded(_ context.Context, _ int64, _ time.Time) error {
-	r.recordAccountLevelCall("SetOverloaded")
-	return nil
 }
 
 func (r *openAIModelSelfHealRepo) ClearModelRateLimits(_ context.Context, _ int64) error {
