@@ -74,7 +74,7 @@ describe('RoutingDiagnosisPanel · 分组全量账号快照', () => {
     const wrapper = mount(RoutingDiagnosisPanel, { props: { diagnosis: groupAccountsDiagnosisFixture, statusCode: 503 }, global })
     const items = wrapper.findAll('[data-test="routing-attempt-row"]')
     expect(items).toHaveLength(2)
-    expect(items[0].text()).toContain('第 1 次')
+    expect(items[0].text()).toContain('max-a')
     expect(items[0].get('[data-test="attempt-status"]').text()).toBe('上游 429')
     expect(items[0].get('[data-test="attempt-kind"]').text()).toBe('限流')
     expect(items[0].text()).toContain('820ms')
