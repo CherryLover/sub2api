@@ -2,29 +2,35 @@
 export default {
   notice: {
     recovered: '已恢复',
-    wait: '等待 {seconds}s',
-    waitDefault: '默认冷却 {seconds}s',
-    waitDefaultUnknown: '默认冷却',
-    waitUnknown: '等待未知',
-    until: '冷却至 {time}',
     remaining: '剩 {time}',
-    blockedModels: '不可调度'
+    more: '+{n} 个模型'
   },
   panel: {
     title: '限流情况',
-    subtitle: '当前处于冷却中的模型；冷却到期后自动恢复调度。',
-    count: '{count} 个模型冷却中',
-    empty: '当前没有模型处于冷却。',
+    subtitle: '近 24 小时各模型最近一次上游 429 限流 / 502 过载；冷却中的高亮，到期后自动恢复调度。',
+    count: '{count} 个模型 · {active} 个冷却中',
+    empty: '近 24 小时没有模型触发上游限流或过载。',
     loadFailed: '账号信息加载失败，无法显示限流情况。',
     expand: '展开 {count} 条',
     collapse: '收起',
-    reason: '原因',
-    waitSource: '等待来源',
-    remaining: '剩余'
+    reason: '上游错误',
+    wait: '冷却',
+    when: '发生',
+    state: '状态'
   },
-  source: {
-    default: '默认冷却',
-    unknown: '未知来源'
+  // 冷却文案（utils/cooldownText.ts）：上游错误 · 上游建议 · 实际冷却
+  text: {
+    rateLimit: '上游 {code} 限流',
+    overload: '上游 {code} 过载',
+    status: '上游 {code}',
+    appliedUpstream: '按上游 {n}s 冷却',
+    suggested: '上游建议 {n}s',
+    suggestedIgnored: '上游建议 {n}s（未采用）',
+    actual: '实际冷却 {n}s',
+    defaultFor: '默认冷却 {n}s',
+    defaultUnknown: '默认冷却',
+    cooldownFor: '冷却 {n}s',
+    ago: '{time}前'
   },
   filterLabel: '模型冷却中',
   clearAction: '清除冷却与临时停调',

@@ -139,7 +139,9 @@ function cooldownEntries(count: number) {
         reason: 'upstream_429',
         status_code: 429,
         retry_after_seconds: 305,
-        retry_after_source: 'header:retry-after'
+        retry_after_source: 'header:retry-after',
+        retry_after_applied: true,
+        cooldown_seconds: 305
       }
     ])
   )
@@ -267,14 +269,26 @@ describe('QuotaWindowHistoryView', () => {
     })
   })
 
-  it('lists active model cooldowns inline after the period list when ≤3', async () => {
+  it('lists recent per-model throttles inline after the period list when ≤3, active highlighted', async () => {
     getQuotaWindowHistory.mockResolvedValue(makeResponse({ items: [makeRecord()] }))
     getById.mockResolvedValue({
       id: 7,
       extra: {
+        model_throttle_last: {
+          ...cooldownEntries(1),
+          'recovered-502': {
+            status_code: 502,
+            reason: 'upstream_502_overloaded',
+            retry_after_seconds: 305,
+            retry_after_source: 'header:retry-after',
+            retry_after_applied: false,
+            cooldown_seconds: 5,
+            rate_limited_at: FUTURE(-100),
+            rate_limit_reset_at: FUTURE(-95)
+          },
+          ancient: { status_code: 429, rate_limited_at: FUTURE(-25 * 3600), rate_limit_reset_at: FUTURE(-25 * 3600 + 5) }
+        },
         model_rate_limits: {
-          ...cooldownEntries(2),
-          'gone-model': { rate_limited_at: FUTURE(-100), rate_limit_reset_at: FUTURE(-50) },
           'gpt-default': { rate_limited_at: FUTURE(-1), rate_limit_reset_at: FUTURE(4), reason: 'upstream_502_overloaded', retry_after_source: 'default' }
         }
       }
@@ -286,15 +300,24 @@ describe('QuotaWindowHistoryView', () => {
     const html = wrapper.html()
     expect(html.indexOf('data-test="period-list"')).toBeLessThan(html.indexOf('data-test="cooldown-panel"'))
     expect(wrapper.find('[data-test="cooldown-toggle"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="cooldown-count"]').text()).toBe('admin.accounts.modelCooldown.panel.count 3 2')
     const rows = wrapper.findAll('[data-test="cooldown-row"]')
-    expect(rows).toHaveLength(3)
-    // 最早到期的排最前：默认冷却的 502
+    expect(rows.map((r) => [r.attributes('data-kind'), r.attributes('data-active')])).toEqual([
+      ['overload', 'true'],
+      ['rate_limit', 'true'],
+      ['overload', 'false']
+    ])
+    // 最新的排最前：默认冷却的 502
     expect(rows[0].text()).toContain('gpt-default')
-    expect(rows[0].text()).toContain('upstream_502_overloaded')
-    expect(rows[0].text()).toContain('admin.accounts.modelCooldown.source.default')
-    expect(rows[1].text()).toContain('header:retry-after')
-    expect(rows[1].text()).toContain('305s')
-    expect(wrapper.text()).not.toContain('gone-model')
+    expect(rows[0].get('[data-test="cooldown-reason"]').text()).toBe('admin.accounts.modelCooldown.text.overload 502')
+    expect(rows[0].get('[data-test="cooldown-wait"]').text()).toContain('admin.accounts.modelCooldown.text.defaultFor 5')
+    expect(rows[1].get('[data-test="cooldown-wait"]').text()).toContain('admin.accounts.modelCooldown.text.appliedUpstream 305')
+    // 已过期的 502 仍保留：上游建议未采用 + 实际冷却，状态「已恢复」
+    expect(rows[2].get('[data-test="cooldown-wait"]').text()).toContain(
+      'admin.accounts.modelCooldown.text.suggestedIgnored 305 · admin.accounts.modelCooldown.text.actual 5'
+    )
+    expect(rows[2].get('[data-test="cooldown-remaining"]').text()).toBe('admin.accounts.modelCooldown.notice.recovered')
+    expect(wrapper.text()).not.toContain('ancient')
   })
 
   it('collapses more than 3 cooldown entries until clicked', async () => {

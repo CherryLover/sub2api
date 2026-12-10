@@ -853,10 +853,14 @@ export interface ModelCooldownRecord {
   rate_limit_reset_at?: string
   reason?: string
   status_code?: number
-  /** 上游给出的等待秒数；走默认值时为空 */
+  /** 上游建议的等待秒数（可能只记录、未采用）；上游没给时为空 */
   retry_after_seconds?: number | null
   /** header:retry-after | header:retry-after-ms | header:x-ratelimit-reset-* | body:* | default */
   retry_after_source?: string
+  /** 上游建议是否被采用：429 采用；502/503/529 过载只记录不采用。旧记录缺省 */
+  retry_after_applied?: boolean
+  /** 实际生效的冷却秒数；旧记录缺省时以 reset − limited 推算 */
+  cooldown_seconds?: number | null
   message?: string
 }
 
@@ -883,6 +887,8 @@ export interface Account {
     // 模型级冷却（唯一的限流粒度）：见 utils/modelCooldown.ts
     model_rate_limits?: Record<string, ModelCooldownRecord>
     last_cooldown_event?: LastCooldownEvent
+    // 每个模型最近一次 429 / 502 事件（冷却过期后仍保留，后端裁剪 >24h）
+    model_throttle_last?: Record<string, ModelCooldownRecord>
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean

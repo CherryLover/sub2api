@@ -101,16 +101,11 @@ export default {
   },
   cooldown: {
     remaining: '剩 {time}',
-    expired: '冷却已结束',
-    wait: '等待 {n}s',
-    status: '上游 {code}',
-    overloaded: '上游 {code} 过载'
+    expired: '冷却已结束'
   },
   waitSource: {
     header: '响应头 {name}',
-    body: '响应体 {name}',
-    default: '上游未给等待时间，按默认冷却',
-    defaultFor: '上游未给等待时间，默认冷却 {n}s'
+    body: '响应体 {name}'
   },
   headers: {
     title: '上游响应头（{n}）',
@@ -138,7 +133,7 @@ export default {
     status: '上游状态',
     kind: '错误类型',
     message: '上游消息',
-    wait: '等待（来源）',
+    wait: '上游建议 / 实际冷却',
     cooldown: '模型冷却',
     next: '下一步',
     duration: '耗时',

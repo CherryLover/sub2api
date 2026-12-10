@@ -2,29 +2,35 @@
 export default {
   notice: {
     recovered: 'Recovered',
-    wait: 'wait {seconds}s',
-    waitDefault: 'default cooldown {seconds}s',
-    waitDefaultUnknown: 'default cooldown',
-    waitUnknown: 'wait unknown',
-    until: 'cooling until {time}',
     remaining: '{time} left',
-    blockedModels: 'Not schedulable'
+    more: '+{n} more model(s)'
   },
   panel: {
     title: 'Throttling',
-    subtitle: 'Models currently cooling down; scheduling resumes automatically when the cooldown ends.',
-    count: '{count} model(s) cooling down',
-    empty: 'No model is cooling down right now.',
+    subtitle: 'Latest upstream 429 rate limit / 502 overload per model in the last 24h; cooling ones are highlighted and resume automatically.',
+    count: '{count} model(s) · {active} cooling',
+    empty: 'No model hit an upstream rate limit or overload in the last 24h.',
     loadFailed: 'Failed to load the account; throttling status unavailable.',
     expand: 'Show {count}',
     collapse: 'Collapse',
-    reason: 'Reason',
-    waitSource: 'Wait source',
-    remaining: 'Remaining'
+    reason: 'Upstream error',
+    wait: 'Cooldown',
+    when: 'When',
+    state: 'State'
   },
-  source: {
-    default: 'default cooldown',
-    unknown: 'unknown source'
+  // Cooldown wording (utils/cooldownText.ts): upstream error · upstream suggestion · applied cooldown
+  text: {
+    rateLimit: 'Upstream {code} rate limited',
+    overload: 'Upstream {code} overloaded',
+    status: 'Upstream {code}',
+    appliedUpstream: 'cooling {n}s as upstream asked',
+    suggested: 'upstream suggested {n}s',
+    suggestedIgnored: 'upstream suggested {n}s (not applied)',
+    actual: 'actual cooldown {n}s',
+    defaultFor: 'default cooldown {n}s',
+    defaultUnknown: 'default cooldown',
+    cooldownFor: 'cooldown {n}s',
+    ago: '{time} ago'
   },
   filterLabel: 'Model cooldown',
   clearAction: 'Clear cooldowns & temp pauses',

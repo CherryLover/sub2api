@@ -4,7 +4,7 @@ import { gatewayWaiting, groupAccountRows } from '../errorDiagnosis'
 import {
   accountCooldown,
   accountVerdicts,
-  cooldownReasonLabel,
+  attemptCooldownRecord,
   formatPct,
   headersText,
   waitSourceLabel
@@ -53,17 +53,34 @@ describe('accountCooldown', () => {
     const rows = groupAccountRows(mscDiagnosisFixture)
     const attempts = mscDiagnosisFixture.attempts!
     expect(accountCooldown(rows.find((r) => r.id === 29)!, attempts)).toEqual({
-      until: '2026-12-10T03:19:22Z', reason: 'upstream_502_overloaded', source: 'header:retry-after', retryAfterSeconds: 245
+      until: '2026-12-10T03:19:22Z',
+      record: {
+        status_code: 502,
+        reason: 'upstream_502_overloaded',
+        retry_after_seconds: 245,
+        retry_after_source: 'header:retry-after',
+        retry_after_applied: undefined,
+        cooldown_seconds: undefined,
+        rate_limit_reset_at: '2026-12-10T03:19:22Z'
+      }
     })
-    expect(accountCooldown(rows.find((r) => r.id === 31)!, attempts)).toEqual({
-      until: null, reason: '', source: '', retryAfterSeconds: null
-    })
+    expect(accountCooldown(rows.find((r) => r.id === 31)!, attempts)).toEqual({ until: null, record: {} })
   })
 
   it('falls back to the attempt cooldown when the snapshot has none', () => {
     const [row] = groupAccountRows({ pool_size: 1, candidates: null, group_accounts: [{ account_id: 7, stage: 'tried' }] })
     const attempts = [{ attempt: 1, account_id: 7, account_name: 'x', status_code: 429, duration_ms: 1, cooldown_until: '2026-12-09T09:40:00Z' }]
     expect(accountCooldown(row, attempts).until).toBe('2026-12-09T09:40:00Z')
+  })
+
+  it('carries upstream suggestion vs applied cooldown from the attempt', () => {
+    expect(
+      attemptCooldownRecord({
+        attempt: 1, account_id: 7, account_name: 'x', status_code: 502, duration_ms: 1,
+        retry_after_seconds: 305, retry_after_source: 'header:retry-after', retry_after_applied: false, cooldown_seconds: 5
+      })
+    ).toMatchObject({ status_code: 502, retry_after_seconds: 305, retry_after_applied: false, cooldown_seconds: 5 })
+    expect(attemptCooldownRecord(undefined)).toEqual({})
   })
 })
 
@@ -77,19 +94,11 @@ describe('gatewayWaiting', () => {
 })
 
 describe('labels and formatting', () => {
-  it('labels cooldown reasons by status code', () => {
-    expect(cooldownReasonLabel(t, 'upstream_429')).toBe('cooldown.status{"code":"429"}')
-    expect(cooldownReasonLabel(t, 'upstream_529_overloaded')).toBe('cooldown.overloaded{"code":"529"}')
-    expect(cooldownReasonLabel(t, 'something_else')).toBe('something_else')
-    expect(cooldownReasonLabel(t, undefined)).toBe('')
-  })
-
   it('labels wait sources', () => {
     expect(waitSourceLabel(t, 'header:retry-after-ms')).toBe('waitSource.header{"name":"retry-after-ms"}')
     expect(waitSourceLabel(t, 'body:headers.retry-after')).toBe('waitSource.body{"name":"headers.retry-after"}')
-    // 默认冷却时长可配置：不写死 5s，知道实际时长就带上
-    expect(waitSourceLabel(t, 'default')).toBe('waitSource.default')
-    expect(waitSourceLabel(t, 'default', 30)).toBe('waitSource.defaultFor{"n":30}')
+    // 默认冷却由等待文案（cooldownText）表达，来源列不重复
+    expect(waitSourceLabel(t, 'default')).toBe('')
     expect(waitSourceLabel(t, '')).toBe('')
   })
 
