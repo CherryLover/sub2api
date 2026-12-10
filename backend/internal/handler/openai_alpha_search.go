@@ -189,7 +189,8 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			if accountRelease != nil {
 				defer accountRelease()
 			}
-			return h.gatewayService.ForwardAlphaSearch(c.Request.Context(), c, account, forwardBody)
+			// 冷却 scope 绑定调度器本轮选号用的模型。
+			return h.gatewayService.ForwardAlphaSearch(service.BindModelCooldownRequestModel(c.Request.Context(), c, requestedModel), c, account, forwardBody)
 		}()
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, time.Since(forwardStart).Milliseconds())
 

@@ -2107,6 +2107,8 @@ func (r *accountRepository) ListModelAvailabilityCandidates(
 	return r.accountsToService(ctx, accounts)
 }
 
+// SetModelRateLimit 写一条模型级限流（旧格式 payload）。与 SetModelCooldown 一样单调：
+// 不会缩短同 scope 上尚未到期且更晚的截止时间。
 func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, scope string, resetAt time.Time, reason ...string) error {
 	if scope == "" {
 		return nil
@@ -2137,10 +2139,12 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 				true
 			),
 			updated_at = NOW()
-		WHERE id = $3 AND deleted_at IS NULL`,
+		WHERE id = $3 AND deleted_at IS NULL
+			AND COALESCE(extra #>> ARRAY['model_rate_limits', $1, 'rate_limit_reset_at'], '') <= $4::text`,
 		scope,
 		raw,
 		id,
+		payload["rate_limit_reset_at"],
 	)
 	if err != nil {
 		return err
@@ -2151,7 +2155,9 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 		return err
 	}
 	if affected == 0 {
-		return service.ErrAccountNotFound
+		// 单调守卫：库里同 scope 已有更晚的截止时间（不缩短）；账号不存在时报 ErrAccountNotFound。
+		_, err := r.keptModelCooldown(ctx, client, id, scope)
+		return err
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue model rate limit failed: account=%d err=%v", id, err)

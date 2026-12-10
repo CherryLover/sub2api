@@ -251,7 +251,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, promptCacheKey, "")
+			// 冷却 scope 绑定调度器本轮选号用的模型。
+			return h.gatewayService.ForwardAsChatCompletions(service.BindModelCooldownRequestModel(c.Request.Context(), c, forwardModel), c, account, forwardBody, promptCacheKey, "")
 		}()
 		endRoutingAttempt(c, routingTrace, err)
 		cyberBlockKeyChat := ""

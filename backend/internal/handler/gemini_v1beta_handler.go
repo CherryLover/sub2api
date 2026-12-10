@@ -658,7 +658,8 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 		// 5) forward (根据平台分流)
 		var result *service.ForwardResult
-		requestCtx := c.Request.Context()
+		// 冷却 scope 绑定调度器选号用的 modelName（渠道映射之前）。
+		requestCtx := service.BindModelCooldownRequestModel(c.Request.Context(), c, modelName)
 		if fs.SwitchCount > 0 {
 			requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 		}

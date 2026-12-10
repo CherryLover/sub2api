@@ -830,16 +830,9 @@ func TestSetAntigravityModelRateLimits_GeminiWritesFamilyScope(t *testing.T) {
 	account := &Account{ID: 789, Platform: PlatformAntigravity}
 	resetAt := time.Now().Add(30 * time.Second)
 
-	success := svc.setAntigravityModelRateLimits(
-		context.Background(),
-		repo,
-		account,
-		"gemini-3-pro",
-		"[test]",
-		429,
-		resetAt,
-		false,
-	)
+	success := svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{
+		prefix: "[test]", modelName: "gemini-3-pro", statusCode: 429, fallbackWait: time.Until(resetAt),
+	})
 
 	require.True(t, success)
 	require.Len(t, repo.modelRateLimitCalls, 2)
@@ -853,16 +846,9 @@ func TestSetAntigravityModelRateLimits_ImageDoesNotWriteFamilyScope(t *testing.T
 	account := &Account{ID: 789, Platform: PlatformAntigravity}
 	resetAt := time.Now().Add(30 * time.Second)
 
-	success := svc.setAntigravityModelRateLimits(
-		context.Background(),
-		repo,
-		account,
-		"gemini-3.1-flash-image-preview",
-		"[test]",
-		429,
-		resetAt,
-		false,
-	)
+	success := svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{
+		prefix: "[test]", modelName: "gemini-3.1-flash-image-preview", statusCode: 429, fallbackWait: time.Until(resetAt),
+	})
 
 	require.True(t, success)
 	require.Len(t, repo.modelRateLimitCalls, 1)
@@ -886,16 +872,9 @@ func TestSetAntigravityModelRateLimits_DoesNotDoubleMapCustomChain(t *testing.T)
 	canonicalModel := resolveFinalAntigravityModelKey(context.Background(), account, "custom-sonnet")
 	require.Equal(t, "claude-sonnet-4-5", canonicalModel)
 
-	success := svc.setAntigravityModelRateLimits(
-		context.Background(),
-		repo,
-		account,
-		canonicalModel,
-		"[test]",
-		429,
-		resetAt,
-		false,
-	)
+	success := svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{
+		prefix: "[test]", modelName: canonicalModel, statusCode: 429, fallbackWait: time.Until(resetAt),
+	})
 
 	require.True(t, success)
 	require.Len(t, repo.modelRateLimitCalls, 1)

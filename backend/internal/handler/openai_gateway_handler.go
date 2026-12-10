@@ -698,7 +698,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
+			// 冷却 scope 绑定调度器本轮选号用的模型。
+			return h.gatewayService.Forward(service.BindModelCooldownRequestModel(c.Request.Context(), c, forwardModel), c, account, attemptBody)
 		}()
 		endRoutingAttempt(c, routingTrace, err)
 		cyberBlockKeyHTTP := ""
@@ -1380,7 +1381,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.ForwardAsAnthropic(c.Request.Context(), c, account, forwardBody, promptCacheKey, defaultMappedModel)
+			// 冷却 scope 绑定调度器本轮选号用的模型。
+			return h.gatewayService.ForwardAsAnthropic(service.BindModelCooldownRequestModel(c.Request.Context(), c, currentRoutingModel), c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
 		endRoutingAttempt(c, routingTrace, err)
 		cyberBlockKeyMsg := ""

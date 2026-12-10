@@ -178,7 +178,7 @@ func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupInde
 		candidates:   make(map[int64]RoutingCandidate),
 		attempts:     make(map[int64][]int),
 		served:       make(map[int64]bool),
-		model:        d.Model,
+		model:        d.snapshotModel(),
 		platform:     d.snapshotPlatform(platform),
 		at:           d.snapshotTime(time.Now()),
 		poolComplete: d.poolFullyTraced(),

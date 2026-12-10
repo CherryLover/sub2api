@@ -76,7 +76,7 @@ func TestAntigravityProArgonPoolSeparatedOnQuotaReset(t *testing.T) {
 			repo := &stubAntigravityAccountRepo{}
 			svc := &AntigravityGatewayService{}
 			resetAt := time.Now().Add(5 * time.Minute)
-			require.True(t, svc.setAntigravityModelRateLimits(context.Background(), repo, account, tt.exhausted, "[test]", 429, resetAt, false))
+			require.True(t, svc.writeAntigravityCooldown(context.Background(), repo, account, antigravityCooldownWrite{prefix: "[test]", modelName: tt.exhausted, statusCode: 429, fallbackWait: time.Until(resetAt)}))
 			require.Len(t, repo.modelRateLimitCalls, 2)
 			require.Equal(t, tt.exhausted, repo.modelRateLimitCalls[0].modelKey)
 			if tt.separate && tt.exhausted == "gemini-4-argon-high" {

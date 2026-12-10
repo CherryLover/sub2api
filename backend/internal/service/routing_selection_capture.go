@@ -1,6 +1,9 @@
 package service
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ============================================================================
 // 选号时刻标记
@@ -14,7 +17,7 @@ import "time"
 // time.Now + 一次字符串赋值，都在轨迹已有的锁内）。写入协程据此按「选号时刻」
 // 求值时间窗状态，而不是按写入时刻重新推导：
 //
-//	selectAccountWithScheduler ──► beginSelection(platform) ──► mark{at, platform}
+//	selectAccountWithScheduler ──► beginSelection(platform) ──► mark{at, platform, model}
 //	                                                                │
 //	ops writer ──► attachRoutingGroupSnapshot ──► 以 mark.at 为准判定冷却 / 封锁
 //
@@ -26,11 +29,32 @@ import "time"
 type routingSelectionMark struct {
 	at       time.Time
 	platform string
+	model    string // 调度器本次选号用的模型（OpenAI 族为渠道映射后的 forwardModel）
 }
 
 // markSelectionLocked records the start of a selection call; t.mu is held.
 func (t *RoutingTrace) markSelectionLocked(platform string) {
 	t.selection = routingSelectionMark{at: t.clock(), platform: NormalizeOpenAICompatiblePlatform(platform)}
+}
+
+// noteSelectionModel records the model the scheduler selected with; t.mu is
+// taken here. 冷却列必须用它推导 scope：请求模型经渠道映射后才是调度模型。
+func (t *RoutingTrace) noteSelectionModel(model string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.selection.model = strings.TrimSpace(model)
+	t.mu.Unlock()
+}
+
+// snapshotModel is the model member state is evaluated against: the
+// scheduler's own model when recorded, otherwise the request model.
+func (d *RoutingDiagnosis) snapshotModel() string {
+	if d.selection.model != "" {
+		return d.selection.model
+	}
+	return d.Model
 }
 
 // snapshotTime is the instant member state is evaluated at: the last

@@ -1769,3 +1769,20 @@ func (s *AccountRepoSuite) TestSetModelCooldownIsMonotonic() {
 	_, err = s.repo.SetModelCooldown(s.ctx, 99999999, service.ModelCooldown{Scope: "gpt-5.5", Until: evenLonger})
 	s.Require().ErrorIs(err, service.ErrAccountNotFound)
 }
+
+// SetModelRateLimit（惩罚类写入的旧入口）同样单调：不得缩短已有的更长冷却。
+func (s *AccountRepoSuite) TestSetModelRateLimitIsMonotonic() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-model-rate-limit-monotonic", Schedulable: true})
+	longer := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	shorter := time.Now().Add(5 * time.Second).UTC().Truncate(time.Second)
+
+	s.Require().NoError(s.repo.SetModelRateLimit(s.ctx, account.ID, "claude-sonnet-4-5", longer))
+	s.Require().NoError(s.repo.SetModelRateLimit(s.ctx, account.ID, "claude-sonnet-4-5", shorter))
+
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	entry := got.Extra["model_rate_limits"].(map[string]any)["claude-sonnet-4-5"].(map[string]any)
+	s.Require().Equal(longer.Format(time.RFC3339), entry["rate_limit_reset_at"])
+
+	s.Require().ErrorIs(s.repo.SetModelRateLimit(s.ctx, 99999999, "claude-sonnet-4-5", shorter), service.ErrAccountNotFound)
+}

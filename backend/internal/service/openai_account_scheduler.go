@@ -2201,6 +2201,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	// 调度轨迹：只记录，不参与决策；请求未挂轨迹时为空操作。
 	if trace := RoutingTraceFromContext(ctx); trace != nil {
 		trace.beginSelection(platform)
+		trace.noteSelectionModel(requestedModel)
 		defer func() {
 			trace.finishSelection(selection, decision.StickyPreviousHit || decision.StickySessionHit, err)
 		}()

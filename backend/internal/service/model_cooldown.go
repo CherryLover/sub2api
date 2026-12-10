@@ -144,6 +144,11 @@ func writeAccountModelCooldown(ctx context.Context, repo AccountRepository, acco
 		}
 		if keptUntil != nil {
 			kept := keptModelCooldown(account, cooldown, *keptUntil)
+			// 快照陈旧（另一实例写的更长冷却）：把库里保留的那条同步回快照，
+			// 否则随后推给调度缓存的仍是旧状态。
+			if cur := account.modelRateLimitResetAt(cooldown.Scope); cur == nil || cur.Before(kept.Until) {
+				setAccountModelCooldownSnapshot(account, kept, now)
+			}
 			recordRoutingModelCooldown(ctx, account, kept)
 			return kept
 		}
@@ -366,6 +371,27 @@ func bindModelCooldownRequest(ctx context.Context, c *gin.Context, model string)
 		}
 	}
 	if existing, _ := ctx.Value(modelCooldownRequestModelKey{}).(string); existing != "" {
+		return ctx
+	}
+	return context.WithValue(ctx, modelCooldownRequestModelKey{}, model)
+}
+
+// BindModelCooldownRequestModel 由 handler 在每次转发前调用：把「调度器本轮选号用的
+// 模型」（渠道映射之前）设为冷却 scope 的权威来源，覆盖 ctx 与 gin 上的旧绑定。
+// 与 bindModelCooldownRequest 的「首次为准」相反，这里是「最近一次为准」——
+// 同一请求内调度模型可能随 failover 变化，WS 多轮也是逐轮变化。
+func BindModelCooldownRequestModel(ctx context.Context, c *gin.Context, model string) context.Context {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c != nil {
+		c.Set(modelCooldownRequestModelGinKey, model)
+	}
+	if existing, _ := ctx.Value(modelCooldownRequestModelKey{}).(string); existing == model {
 		return ctx
 	}
 	return context.WithValue(ctx, modelCooldownRequestModelKey{}, model)
