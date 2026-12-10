@@ -68,6 +68,7 @@
                   :until="a.cooldown_until"
                   :now="now"
                   :model="a.cooldown_model"
+                  :record="attemptCooldownRecord(a)"
                 />
                 <span v-else-if="a.cooldown_model" class="font-mono">{{ a.cooldown_model }}</span>
                 <span v-else class="text-gray-400">—</span>

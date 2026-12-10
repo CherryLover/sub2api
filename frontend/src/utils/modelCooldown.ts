@@ -104,12 +104,14 @@ export function cooldownStatusCode(record: ModelCooldownRecord | null | undefine
   return match ? Number(match[1]) : null
 }
 
-const OVERLOAD_CODES = new Set([502, 503, 529])
+/** 529 本身即「过载」；502/503 只有 reason 标了 _overloaded 才算，普通 5xx 只说状态码 */
+const OVERLOAD_STATUS = 529
+const OVERLOAD_REASON_SUFFIX = '_overloaded'
 
 export function throttleKind(record: ModelCooldownRecord | null | undefined): ThrottleKind {
   const code = cooldownStatusCode(record)
   if (code === 429) return 'rate_limit'
-  if ((record?.reason ?? '').includes('overloaded') || (code !== null && OVERLOAD_CODES.has(code))) return 'overload'
+  if (code === OVERLOAD_STATUS || (record?.reason ?? '').endsWith(OVERLOAD_REASON_SUFFIX)) return 'overload'
   return 'other'
 }
 

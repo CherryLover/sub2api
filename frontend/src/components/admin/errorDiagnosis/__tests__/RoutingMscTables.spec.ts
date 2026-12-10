@@ -119,7 +119,13 @@ describe('表二 · 尝试路径', () => {
     expect(items[1].get('[data-test="attempt-wait-text"]').text()).toBe('按上游 245s 冷却')
     expect(items[1].get('[data-test="attempt-wait-source"]').text()).toBe('响应头 retry-after')
     expect(items[1].get('[data-test="attempt-cooldown"]').text()).toContain('剩 4m 05s')
-    expect(items[1].get('[data-test="attempt-cooldown"]').text()).toContain('gpt-5.5')
+    // 冷却列带上游错误与建议 vs 实际：尝试记录无 reason，普通 502 不叫过载
+    expect(items[1].get('[data-test="attempt-cooldown"] [data-test="cooldown-detail"]').text()).toBe(
+      'gpt-5.5 · 上游 502 · 按上游 245s 冷却 · 响应头 retry-after'
+    )
+    expect(items[0].get('[data-test="attempt-cooldown"] [data-test="cooldown-detail"]').text()).toBe(
+      'gpt-5.5 · 上游 429 限流 · 默认冷却'
+    )
     expect(items[1].get('[data-test="attempt-next"]').text()).toBe('→ 放弃')
     expect(wrapper.get('[data-test="routing-attempt-final"]').text()).toContain('最终结局 · 返回客户端 502')
   })
