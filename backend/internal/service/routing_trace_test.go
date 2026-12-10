@@ -163,7 +163,7 @@ func TestRoutingTraceLifecycleEventsUseRecordingObserver(t *testing.T) {
 		Model:     "gpt-5",
 	})
 	trace.EmitStart()
-	trace.beginSelection()
+	trace.beginSelection("")
 	trace.beginCandidates(1)
 	trace.exclude(&Account{ID: 33, Name: "blocked"}, OpsNoAccountReasonNotSchedulable)
 	trace.finishSelection(nil, false, errors.New("no available accounts (pool=1, filtered: not_schedulable=1)"))
@@ -239,7 +239,7 @@ func TestRoutingTraceDiagnosisAndInfoCapsAndJSONShape(t *testing.T) {
 
 func TestRoutingTraceRawIsTruncated(t *testing.T) {
 	trace := NewRoutingTrace(RoutingTraceMeta{RequestID: "req-raw"})
-	trace.beginSelection()
+	trace.beginSelection("")
 	raw := strings.Repeat("x", routingTraceRawMaxLen+25)
 	trace.finishSelection(nil, false, errors.New(raw))
 

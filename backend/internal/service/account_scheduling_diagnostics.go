@@ -84,19 +84,24 @@ type AccountSchedulingDiagnosis struct {
 //
 // A nil receiver is allowed and yields the persisted (DB-derived) blocks only.
 func (s *OpenAIGatewayService) DiagnoseAccountScheduling(ctx context.Context, accounts []*Account) map[int64]AccountSchedulingDiagnosis {
+	return s.diagnoseAccountSchedulingAt(s.withOpenAIQuotaAutoPauseContext(ctx), accounts, time.Now())
+}
+
+// diagnoseAccountSchedulingAt evaluates every time-bound block against now
+// instead of the wall clock; quotaCtx must carry the quota auto-pause
+// settings. The ops routing snapshot uses it to explain a request as of its
+// last selection call rather than as of the (later) ops write.
+func (s *OpenAIGatewayService) diagnoseAccountSchedulingAt(quotaCtx context.Context, accounts []*Account, now time.Time) map[int64]AccountSchedulingDiagnosis {
 	out := make(map[int64]AccountSchedulingDiagnosis, len(accounts))
 	if len(accounts) == 0 {
 		return out
 	}
-	now := time.Now()
 
 	var (
-		quotaCtx    context.Context
 		modelBlocks map[int64][]openAIAccountModelTransientBlock
 		circuit     *openAIProxyStreamCircuit
 	)
 	if s != nil {
-		quotaCtx = s.withOpenAIQuotaAutoPauseContext(ctx)
 		openAIIDs := make([]int64, 0, len(accounts))
 		for _, account := range accounts {
 			if isOpenAIAccount(account) {

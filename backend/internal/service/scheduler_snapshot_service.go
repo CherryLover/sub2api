@@ -143,6 +143,8 @@ type SchedulerSnapshotService struct {
 	fullRebuildRequested uint64
 	fullRebuildCompleted uint64
 	fullRebuildLastErr   error
+
+	expiryWaker schedulerExpiryWaker // 时间窗到期后重建分桶，见 scheduler_snapshot_expiry.go
 }
 
 func NewSchedulerSnapshotService(
@@ -171,6 +173,7 @@ func (s *SchedulerSnapshotService) Start() {
 	if s == nil || s.cache == nil {
 		return
 	}
+	s.expiryWaker.open()
 
 	s.wg.Add(1)
 	go func() {
@@ -203,6 +206,7 @@ func (s *SchedulerSnapshotService) Stop() {
 	}
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
+		s.expiryWaker.close()
 	})
 	s.wg.Wait()
 }
@@ -562,6 +566,7 @@ func (s *SchedulerSnapshotService) handleBulkAccountEvent(ctx context.Context, p
 				return err
 			}
 		}
+		s.scheduleExpiryRebuild(account)
 		for _, gid := range account.GroupIDs {
 			if gid > 0 {
 				rebuildGroupSet[gid] = struct{}{}
@@ -679,6 +684,7 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 			return err
 		}
 	}
+	s.scheduleExpiryRebuild(account)
 	if len(groupIDs) == 0 {
 		groupIDs = account.GroupIDs
 	}
