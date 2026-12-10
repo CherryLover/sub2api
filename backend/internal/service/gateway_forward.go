@@ -95,6 +95,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	}
 	// API-key mappings and OAuth native IDs are resolved before mimicry.
 	validationModel := parsed.Model
+	ctx = bindModelCooldownRequest(ctx, c, parsed.Model) // 冷却 scope = 调度器选号用的请求模型
 	if account != nil {
 		if account.IsBedrock() {
 			if resolved, ok := ResolveBedrockModelID(account, validationModel); ok {

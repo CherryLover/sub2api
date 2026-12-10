@@ -17,7 +17,8 @@ var _ service.OpsUpstreamErrorRequestTrendReader = (*opsRepository)(nil)
 
 const opsUpstreamEventsJSON = `CASE WHEN jsonb_typeof(e.upstream_errors) = 'array' THEN e.upstream_errors ELSE '[]'::jsonb END`
 
-const opsUpstreamAttempts = `(SELECT COALESCE(jsonb_agg(v.item ORDER BY v.idx), '[]'::jsonb) FROM jsonb_array_elements(` + opsUpstreamEventsJSON + `) WITH ORDINALITY v(item,idx) WHERE jsonb_typeof(v.item) = 'object' AND (v.item ? 'upstream_status_code' OR v.item ? 'message' OR v.item ? 'detail'))`
+// opsUpstreamAttempts 列表里的每次尝试去掉 headers（最多 64 个头 × 512B），详情接口再取完整记录。
+const opsUpstreamAttempts = `(SELECT COALESCE(jsonb_agg(v.item - 'headers' ORDER BY v.idx), '[]'::jsonb) FROM jsonb_array_elements(` + opsUpstreamEventsJSON + `) WITH ORDINALITY v(item,idx) WHERE jsonb_typeof(v.item) = 'object' AND (v.item ? 'upstream_status_code' OR v.item ? 'message' OR v.item ? 'detail'))`
 
 func opsUpstreamEventStatusSQL(event string) string {
 	status := fmt.Sprintf("(%s->>'upstream_status_code')", event)

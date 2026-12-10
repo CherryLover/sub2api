@@ -1009,7 +1009,7 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	snapshot := parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, now)
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
 	if snapshot != nil && s.accountRepo != nil {
-		resetAt, limited := grokRateLimitResetAt(snapshot, now)
+		resetAt, resetSource, limited := grokRateLimitReset(snapshot, now)
 		if limited {
 			normalizeGrokExhaustedWindowResets(snapshot, resetAt, now)
 		}
@@ -1017,7 +1017,7 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 			grokQuotaSnapshotExtraKey: snapshot,
 		})
 		if limited {
-			persistGrokRateLimit(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), resetAt)
+			persistGrokRateLimit(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), resetAt, resetSource)
 		}
 	}
 	if s.accountRepo == nil || len(responseBody) == 0 {
@@ -1033,8 +1033,8 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	}
 	decision := classifyGrokUpstreamFailure(resp.StatusCode, responseBody, "")
 	if decision.Class == GrokFailureFreeUsage {
-		if resetAt, limited := grokRateLimitResetAt(snapshot, now); limited && resetAt.After(now) {
-			persistGrokRateLimit(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), resetAt)
+		if resetAt, resetSource, limited := grokRateLimitReset(snapshot, now); limited && resetAt.After(now) {
+			persistGrokRateLimit(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), resetAt, resetSource)
 		} else {
 			stateCtx, cancel := openAIAccountStateContext(ctx)
 			_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, now.Add(grokFreeUsageProbeCooldown), "grok free usage exhausted")
@@ -2191,7 +2191,7 @@ func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, accoun
 
 	now := time.Now()
 	wait, source, ok := ParseUpstreamRetryAfter(http.StatusTooManyRequests, headers, body, now)
-	scope := modelRateLimitKeyForUpstreamModelNotFound(ctx, account, model)
+	scope := account.modelCooldownScope(ctx, model)
 	if !ok || scope == "" {
 		return
 	}

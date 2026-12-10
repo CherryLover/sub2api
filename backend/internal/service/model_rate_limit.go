@@ -103,16 +103,27 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		return nil
 	}
 
-	modelKey := a.GetMappedModel(requestedModel)
-	if a.Platform == PlatformAntigravity {
-		modelKey = resolveFinalAntigravityModelKey(ctx, a, requestedModel)
-	}
-	modelKey = strings.TrimSpace(modelKey)
+	modelKey := a.modelCooldownScope(ctx, requestedModel)
 	if modelKey == "" {
 		return nil
 	}
 
 	return a.modelRateLimitFamilyKeys(ctx, requestedModel, modelKey)
+}
+
+// modelCooldownScope 是模型冷却 scope 的唯一推导：客户端请求模型经账号映射**一次**
+// （Antigravity 用最终模型名，含 thinking 后缀）。写冷却（ApplyModelCooldown 等）与调度读取
+// （modelRateLimitKeysForRequest）都走这里，二者对同一请求必然得到同一个 key。
+// 入参必须是客户端请求模型（调度器选号时用的那个），不能是已改写过的上游模型。
+func (a *Account) modelCooldownScope(ctx context.Context, requestedModel string) string {
+	if a == nil || strings.TrimSpace(requestedModel) == "" {
+		return ""
+	}
+	modelKey := a.GetMappedModel(requestedModel)
+	if a.Platform == PlatformAntigravity {
+		modelKey = resolveFinalAntigravityModelKey(ctx, a, requestedModel)
+	}
+	return strings.TrimSpace(modelKey)
 }
 
 // modelRateLimitFamilyKeys 在已经定好的 modelKey 之上补平台家族级 scope。
@@ -353,6 +364,16 @@ func antigravityModelRateLimitKeys(account *Account, model string) []string {
 func isAntigravityGeminiImageModel(model string) bool {
 	normalized := normalizeAntigravityModelName(model)
 	return strings.HasPrefix(normalized, "gemini-") && strings.Contains(normalized, "-image")
+}
+
+// modelRateLimitEntry 返回 model_rate_limits[scope] 的原始记录（只读）。
+func (a *Account) modelRateLimitEntry(scope string) map[string]any {
+	if a == nil || a.Extra == nil || scope == "" {
+		return nil
+	}
+	rawLimits, _ := a.Extra[modelRateLimitsKey].(map[string]any)
+	entry, _ := rawLimits[scope].(map[string]any)
+	return entry
 }
 
 func (a *Account) modelRateLimitResetAt(scope string) *time.Time {

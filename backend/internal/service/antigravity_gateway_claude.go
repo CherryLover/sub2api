@@ -49,6 +49,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	}
 
 	originalModel := claudeReq.Model
+	ctx = bindModelCooldownRequest(ctx, c, originalModel) // 冷却 scope = 调度器选号用的请求模型
 	mappedModel := s.getMappedModelForThinkingLevel(
 		account,
 		claudeReq.Model,

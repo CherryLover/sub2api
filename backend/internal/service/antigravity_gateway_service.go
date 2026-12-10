@@ -30,9 +30,9 @@ const (
 	// - 智能重试：retryDelay < 此阈值时等待后重试，>= 此阈值时直接限流模型
 	// - 预检查：剩余限流时间 < 此阈值时等待，>= 此阈值时切换账号
 	antigravityRateLimitThreshold       = 7 * time.Second
-	antigravitySmartRetryMinWait        = 1 * time.Second  // 智能重试最小等待时间
-	antigravitySmartRetryMaxAttempts    = 1                // 智能重试最大次数（仅重试 1 次，防止重复限流/长期等待）
-	antigravityDefaultRateLimitDuration = 30 * time.Second // 默认限流时间（无 retryDelay 时使用）
+	antigravitySmartRetryMinWait        = 1 * time.Second                                  // 智能重试最小等待时间
+	antigravitySmartRetryMaxAttempts    = 1                                                // 智能重试最大次数（仅重试 1 次，防止重复限流/长期等待）
+	antigravityDefaultRateLimitDuration = defaultRateLimit429CooldownSeconds * time.Second // 默认冷却（上游没给等待时间时，产品规则：5s）
 
 	// MODEL_CAPACITY_EXHAUSTED 专用重试参数
 	// 模型容量不足时，所有账号共享同一容量池，切换账号无意义
