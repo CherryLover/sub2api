@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -102,6 +103,27 @@ func (r *accountRepository) SetModelCooldown(ctx context.Context, id int64, cool
 		return nil, nil
 	}
 	kept, err := time.Parse(time.RFC3339, strings.TrimSpace(effective))
+	if err != nil {
+		return nil, nil
+	}
+	return &kept, nil
+}
+
+// readModelCooldownResetSQL 在 SetModelRateLimit 的单调守卫拒绝写入时读出被保留的那条截止时间。
+const readModelCooldownResetSQL = `SELECT COALESCE(extra #>> ARRAY['model_rate_limits', $1, 'rate_limit_reset_at'], '')
+FROM accounts WHERE id = $2 AND deleted_at IS NULL`
+
+// keptModelCooldown 区分"账号不存在"与"被单调守卫拒绝"，后者返回保留的截止时间。
+func (r *accountRepository) keptModelCooldown(ctx context.Context, client *dbent.Client, id int64, scope string) (*time.Time, error) {
+	var raw string
+	if err := scanSingleRow(ctx, client, readModelCooldownResetSQL, []any{scope, id}, &raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrAccountNotFound
+		}
+		return nil, err
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	kept, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
 	if err != nil {
 		return nil, nil
 	}
