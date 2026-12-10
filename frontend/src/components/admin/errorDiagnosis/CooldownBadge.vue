@@ -9,7 +9,7 @@
         ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200'
         : 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-400'"
     >{{ left > 0
-      ? t('admin.ops.errorDiagnosis.cooldown.remaining', { time: formatCountdown(left) })
+      ? t('admin.ops.errorDiagnosis.cooldown.remaining', { time: formatRemaining(left) })
       : t('admin.ops.errorDiagnosis.cooldown.expired') }}</span>
     <div v-if="details" data-test="cooldown-detail" class="text-[11px] text-gray-500 dark:text-gray-400">{{ details }}</div>
   </div>
@@ -19,7 +19,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatRecoverTime } from '@/utils/routingLabels'
-import { cooldownReasonLabel, formatCountdown, remainingMs, waitSourceLabel } from '@/utils/errorDiagnosisChecks'
+import { formatRemaining, remainingMs } from '@/utils/cooldownTime'
+import { cooldownReasonLabel, waitSourceLabel } from '@/utils/errorDiagnosisChecks'
 
 const props = defineProps<{
   until: string | null

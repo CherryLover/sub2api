@@ -69,14 +69,8 @@ import { useI18n } from 'vue-i18n'
 import { useNowTick } from '@/composables/useNowTick'
 import type { Account } from '@/types'
 import { formatTime } from '@/utils/format'
-import {
-  cooldownStatusCode,
-  cooldownWait,
-  formatRemaining,
-  listActiveCooldowns,
-  parseMs,
-  readLastCooldownEvent
-} from '@/utils/modelCooldown'
+import { formatRemaining, parseMs } from '@/utils/cooldownTime'
+import { cooldownStatusCode, cooldownWait, listActiveCooldowns, readLastCooldownEvent } from '@/utils/modelCooldown'
 
 const props = defineProps<{ account: Account }>()
 
@@ -98,8 +92,11 @@ const statusLabel = computed(() => {
 
 const waitText = computed(() => {
   const wait = cooldownWait(event.value)
+  // 默认冷却时长可在设置里改：展示实际时长（reset − limited），算不出就只说「默认冷却」
   if (wait.isDefault) {
-    return t('admin.accounts.modelCooldown.notice.waitDefault', { seconds: wait.seconds ?? 5 })
+    return wait.seconds === null
+      ? t('admin.accounts.modelCooldown.notice.waitDefaultUnknown')
+      : t('admin.accounts.modelCooldown.notice.waitDefault', { seconds: wait.seconds })
   }
   if (wait.seconds === null) return t('admin.accounts.modelCooldown.notice.waitUnknown')
   const text = t('admin.accounts.modelCooldown.notice.wait', { seconds: wait.seconds })

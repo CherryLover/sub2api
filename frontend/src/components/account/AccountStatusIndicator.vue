@@ -139,7 +139,8 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useNowTick } from '@/composables/useNowTick'
 import type { Account, AccountDiagnosis, AccountSchedulingBlock } from '@/types'
 import { formatDateTime, formatDateTimeToMinute } from '@/utils/format'
-import { formatRemaining, listActiveCooldowns, parseMs, readModelCooldowns } from '@/utils/modelCooldown'
+import { formatRemaining, parseMs } from '@/utils/cooldownTime'
+import { listActiveCooldowns, readModelCooldowns } from '@/utils/modelCooldown'
 
 const { t } = useI18n()
 

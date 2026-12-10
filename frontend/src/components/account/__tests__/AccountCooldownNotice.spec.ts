@@ -79,18 +79,21 @@ describe('AccountCooldownNotice', () => {
     ])
   })
 
-  it('labels a default 5s wait as default', () => {
+  it('labels a default wait as 默认冷却 with the actual (configurable) duration', () => {
     const wrapper = mountNotice({
       last_cooldown_event: {
         model: 'gpt-5',
         status_code: 502,
         retry_after_source: 'default',
         rate_limited_at: at(0),
-        rate_limit_reset_at: at(5)
+        rate_limit_reset_at: at(30)
       }
     })
     expect(wrapper.find('[data-test="cooldown-status"]').text()).toBe('502')
-    expect(wrapper.find('[data-test="cooldown-wait"]').text()).toBe('admin.accounts.modelCooldown.notice.waitDefault|5')
+    expect(wrapper.find('[data-test="cooldown-wait"]').text()).toBe('admin.accounts.modelCooldown.notice.waitDefault|30')
+
+    const unknown = mountNotice({ last_cooldown_event: { model: 'gpt-5', retry_after_source: 'default' } })
+    expect(unknown.find('[data-test="cooldown-wait"]').text()).toBe('admin.accounts.modelCooldown.notice.waitDefaultUnknown')
   })
 
   it('greys out as 已恢复 once every cooldown expired', async () => {

@@ -61,7 +61,7 @@
               <Icon name="sync" size="sm" />
               {{ t('admin.accounts.recoverState') }}
             </button>
-            <!-- 模型级冷却：POST /admin/accounts/:id/clear-rate-limit 会清空 extra.model_rate_limits -->
+            <!-- clear-rate-limit：清模型冷却 + 临时不可调度 + Antigravity 配额作用域 + 403 计数；父组件先弹确认 -->
             <button v-if="hasModelCooldown" data-testid="account-menu-clear-model-cooldown" @click="$emit('clear-model-cooldown', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-amber-600 hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="clock" size="sm" />
               {{ t('admin.accounts.modelCooldown.clearAction') }}

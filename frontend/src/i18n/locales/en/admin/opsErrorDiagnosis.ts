@@ -109,7 +109,8 @@ export default {
   waitSource: {
     header: 'header {name}',
     body: 'body {name}',
-    default: 'no upstream wait time, default 5s'
+    default: 'no upstream wait time, default cooldown',
+    defaultFor: 'no upstream wait time, default cooldown {n}s'
   },
   headers: {
     title: 'Upstream response headers ({n})',

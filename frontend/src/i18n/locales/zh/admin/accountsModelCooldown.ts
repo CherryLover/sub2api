@@ -3,7 +3,8 @@ export default {
   notice: {
     recovered: '已恢复',
     wait: '等待 {seconds}s',
-    waitDefault: '默认 {seconds}s',
+    waitDefault: '默认冷却 {seconds}s',
+    waitDefaultUnknown: '默认冷却',
     waitUnknown: '等待未知',
     until: '冷却至 {time}',
     remaining: '剩 {time}',
@@ -22,11 +23,15 @@ export default {
     remaining: '剩余'
   },
   source: {
-    default: '默认值',
+    default: '默认冷却',
     unknown: '未知来源'
   },
   filterLabel: '模型冷却中',
-  clearAction: '清除模型冷却',
-  clearSuccess: '已清除模型冷却',
-  clearFailed: '清除模型冷却失败'
+  clearAction: '清除冷却与临时停调',
+  clearConfirmTitle: '清除冷却与临时停调',
+  clearConfirm:
+    '将清除账号「{name}」的：全部模型冷却（429 / 502 / 529）、临时不可调度（包括 401 凭证失效等规则触发的临时停调）、Antigravity 配额作用域限流，并重置 OpenAI 403 计数。账号错误状态、手动停调度与额度暂停不受影响。确定继续？',
+  clearConfirmButton: '确认清除',
+  clearSuccess: '已清除冷却与临时停调',
+  clearFailed: '清除冷却与临时停调失败'
 }

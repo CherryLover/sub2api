@@ -75,7 +75,8 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useNowTick } from '@/composables/useNowTick'
 import type { Account } from '@/types'
-import { cooldownStatusCode, cooldownWait, formatRemaining, listActiveCooldowns } from '@/utils/modelCooldown'
+import { formatRemaining } from '@/utils/cooldownTime'
+import { cooldownStatusCode, cooldownWait, listActiveCooldowns } from '@/utils/modelCooldown'
 
 const INLINE_LIMIT = 3
 

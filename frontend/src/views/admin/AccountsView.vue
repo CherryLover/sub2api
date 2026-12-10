@@ -535,6 +535,7 @@
     />
     <TempUnschedStatusModal :show="showTempUnsched" :account="tempUnschedAcc" @close="showTempUnsched = false" @reset="handleTempUnschedReset" />
     <ConfirmDialog :show="showDeleteDialog" :title="t('admin.accounts.deleteAccount')" :message="t('admin.accounts.deleteConfirm', { name: deletingAcc?.name })" :confirm-text="t('common.delete')" :cancel-text="t('common.cancel')" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
+    <ConfirmDialog :show="clearingCooldownAcc !== null" :title="t('admin.accounts.modelCooldown.clearConfirmTitle')" :message="t('admin.accounts.modelCooldown.clearConfirm', { name: clearingCooldownAcc?.name })" :confirm-text="t('admin.accounts.modelCooldown.clearConfirmButton')" :cancel-text="t('common.cancel')" :danger="true" @confirm="confirmClearModelCooldown" @cancel="clearingCooldownAcc = null" />
     <ConfirmDialog :show="showCreateShadowDialog" :title="t('admin.accounts.createSparkShadow')" :message="t('admin.accounts.createSparkShadowConfirm', { name: creatingShadowAcc?.name })" @confirm="confirmCreateSparkShadow" @cancel="showCreateShadowDialog = false" />
     <ConfirmDialog :show="showExportDataDialog" :title="t('admin.accounts.dataExport')" :message="t('admin.accounts.dataExportConfirmMessage')" :confirm-text="t('admin.accounts.dataExportConfirm')" :cancel-text="t('common.cancel')" @confirm="handleExportData" @cancel="showExportDataDialog = false">
       <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
@@ -678,6 +679,7 @@ const showBulkEdit = ref(false)
 const bulkEditTarget = ref<AccountBulkEditTarget | null>(null)
 const showTempUnsched = ref(false)
 const showDeleteDialog = ref(false)
+const clearingCooldownAcc = ref<Account | null>(null) // 待确认「清除冷却与临时停调」的账号
 const showCreateShadowDialog = ref(false)
 const showReAuth = ref(false)
 const showTest = ref(false)
@@ -1554,6 +1556,7 @@ const isAnyModalOpen = computed(() => {
     showBulkEdit.value ||
     showTempUnsched.value ||
     showDeleteDialog.value ||
+    clearingCooldownAcc.value !== null ||
     showReAuth.value ||
     showTest.value ||
     showStats.value ||
@@ -2579,8 +2582,15 @@ const handleRecoverState = async (a: Account) => {
     appStore.showError(error?.message || t('admin.accounts.recoverStateFailed'))
   }
 }
-/** 清除模型冷却：后端 clear-rate-limit 会清空 extra.model_rate_limits（账号级限流已不存在） */
-const handleClearModelCooldown = async (a: Account) => {
+/**
+ * 清除冷却与临时停调：POST clear-rate-limit 不只清模型冷却，还会清临时不可调度（含 401 凭证类）、
+ * Antigravity 配额作用域并重置 OpenAI 403 计数 —— 所以先弹确认，文案如实列出影响面。
+ */
+const handleClearModelCooldown = (a: Account) => { clearingCooldownAcc.value = a }
+const confirmClearModelCooldown = async () => {
+  const a = clearingCooldownAcc.value
+  clearingCooldownAcc.value = null
+  if (!a) return
   try {
     const updated = await adminAPI.accounts.clearRateLimit(a.id)
     patchAccountInList(updated)
