@@ -75,6 +75,9 @@ func RegisterAdminRoutes(
 		// 调度拓扑（快照 + 实时路由事件流）
 		registerTopologyRoutes(admin, h)
 
+		// Grok 额度观测流水（只读）
+		registerGrokQuotaObservationRoutes(admin, h)
+
 		// 系统管理
 		registerSystemRoutes(admin, h)
 
@@ -151,6 +154,10 @@ func registerTopologyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		// SSE：长连接，前端 fetch + Authorization 头读取
 		topology.GET("/events", h.Admin.Topology.StreamEvents)
 	}
+}
+
+func registerGrokQuotaObservationRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	admin.GET("/grok-quota-observations", h.Admin.GrokQuotaObservation.List)
 }
 
 func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
