@@ -22,12 +22,12 @@ import (
 const (
 	grokQuotaObservationInsertColumns = `account_id, model, observed_at, status_code,
 	requests_limit, requests_remaining, tokens_limit, tokens_remaining,
-	plan, request_tokens, headers, message, source`
+	plan, request_id, headers, message, source`
 	grokQuotaObservationColumnCount = 13
 
 	grokQuotaObservationSelectColumns = `id, account_id, model, observed_at, status_code,
 	requests_limit, requests_remaining, tokens_limit, tokens_remaining,
-	COALESCE(plan, ''), request_tokens, headers, COALESCE(message, ''), source`
+	COALESCE(plan, ''), COALESCE(request_id, ''), headers, COALESCE(message, ''), source`
 
 	deleteGrokQuotaObservationsBatchSQL = `
 	DELETE FROM grok_quota_observations
@@ -108,7 +108,7 @@ func grokQuotaObservationArgs(row service.GrokQuotaObservation) ([]any, error) {
 		row.AccountID, row.Model, row.ObservedAt.UTC(), row.StatusCode,
 		nullableInt64Arg(row.RequestsLimit), nullableInt64Arg(row.RequestsRemaining),
 		nullableInt64Arg(row.TokensLimit), nullableInt64Arg(row.TokensRemaining),
-		nullableStringArg(row.Plan), nullableInt64Arg(row.RequestTokens),
+		nullableStringArg(row.Plan), nullableStringArg(row.RequestID),
 		string(headersJSON), nullableStringArg(row.Message), row.Source,
 	}, nil
 }
@@ -179,17 +179,16 @@ func buildGrokQuotaObservationListQuery(filter service.GrokQuotaObservationFilte
 
 func scanGrokQuotaObservation(rows *sql.Rows) (service.GrokQuotaObservation, error) {
 	var obs service.GrokQuotaObservation
-	var reqLimit, reqRemaining, tokLimit, tokRemaining, reqTokens sql.NullInt64
+	var reqLimit, reqRemaining, tokLimit, tokRemaining sql.NullInt64
 	var headersJSON []byte
 	err := rows.Scan(&obs.ID, &obs.AccountID, &obs.Model, &obs.ObservedAt, &obs.StatusCode,
 		&reqLimit, &reqRemaining, &tokLimit, &tokRemaining,
-		&obs.Plan, &reqTokens, &headersJSON, &obs.Message, &obs.Source)
+		&obs.Plan, &obs.RequestID, &headersJSON, &obs.Message, &obs.Source)
 	if err != nil {
 		return obs, err
 	}
 	obs.RequestsLimit, obs.RequestsRemaining = scannedInt64Ptr(reqLimit), scannedInt64Ptr(reqRemaining)
 	obs.TokensLimit, obs.TokensRemaining = scannedInt64Ptr(tokLimit), scannedInt64Ptr(tokRemaining)
-	obs.RequestTokens = scannedInt64Ptr(reqTokens)
 	obs.Headers = map[string]string{}
 	if len(headersJSON) > 0 {
 		if err := json.Unmarshal(headersJSON, &obs.Headers); err != nil {

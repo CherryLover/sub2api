@@ -89,7 +89,7 @@ func grokRequestRejectionMessage(body []byte) string {
 // newGrokRequestRejection 记录观测并构造「不重试、不换号」的终止错误。
 // ctx 需已绑定上游模型（withGrokTeamRateLimitModel），供额度观测归属。
 func (s *OpenAIGatewayService) newGrokRequestRejection(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte) *UpstreamFailoverError {
-	s.observeGrokQuota(grokQuotaObservationInput{
+	s.observeGrokQuota(ctx, grokQuotaObservationInput{
 		Account: account, Model: grokRequestedModelFromCtx(ctx), Source: GrokQuotaObservationSourceError,
 		StatusCode: resp.StatusCode, Headers: resp.Header, Body: body,
 	})

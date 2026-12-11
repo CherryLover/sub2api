@@ -84,9 +84,9 @@ func TestGrokQuotaObserver_NilSafe(t *testing.T) {
 	require.Error(t, err)
 
 	var gw *OpenAIGatewayService
-	require.NotPanics(t, func() { gw.observeGrokQuota(grokQuotaObservationInput{}) })
+	require.NotPanics(t, func() { gw.observeGrokQuota(context.Background(), grokQuotaObservationInput{}) })
 	require.NotPanics(t, func() {
-		(&OpenAIGatewayService{}).observeGrokQuota(grokQuotaObservationInput{Account: &Account{ID: 1}})
+		(&OpenAIGatewayService{}).observeGrokQuota(context.Background(), grokQuotaObservationInput{Account: &Account{ID: 1}})
 	})
 }
 

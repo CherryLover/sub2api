@@ -15,7 +15,7 @@ import (
 var grokQuotaObservationTestColumns = []string{
 	"id", "account_id", "model", "observed_at", "status_code",
 	"requests_limit", "requests_remaining", "tokens_limit", "tokens_remaining",
-	"plan", "request_tokens", "headers", "message", "source",
+	"plan", "request_id", "headers", "message", "source",
 }
 
 func grokRepoTestInt64Ptr(v int64) *int64 { return &v }
@@ -28,15 +28,15 @@ func TestGrokQuotaObservationRepo_InsertBatchesMultiRowValues(t *testing.T) {
 		{
 			AccountID: 1, Model: "grok-4.7", ObservedAt: at, StatusCode: 200,
 			RequestsLimit: grokRepoTestInt64Ptr(8300), RequestsRemaining: grokRepoTestInt64Ptr(0),
-			Plan: "supergrok_heavy", Headers: map[string]string{"retry-after": "5"}, Source: "response",
+			Plan: "supergrok_heavy", RequestID: "client:req-1", Headers: map[string]string{"retry-after": "5"}, Source: "response",
 		},
 		{AccountID: 2, ObservedAt: at, StatusCode: 502, Message: "bad gateway", Source: "error"},
 	}
 
-	mock.ExpectExec(`(?s)INSERT INTO grok_quota_observations \(account_id, model, observed_at, status_code,.*source\) VALUES `+
+	mock.ExpectExec(`(?s)INSERT INTO grok_quota_observations \(account_id, model, observed_at, status_code,.*plan, request_id, headers, message, source\) VALUES `+
 		`\(\$1, \$2, .*\$11::jsonb, \$12, \$13\), \(\$14, .*\$24::jsonb, \$25, \$26\)$`).
 		WithArgs(
-			int64(1), "grok-4.7", at.UTC(), 200, int64(8300), int64(0), nil, nil, "supergrok_heavy", nil, `{"retry-after":"5"}`, nil, "response",
+			int64(1), "grok-4.7", at.UTC(), 200, int64(8300), int64(0), nil, nil, "supergrok_heavy", "client:req-1", `{"retry-after":"5"}`, nil, "response",
 			int64(2), "", at.UTC(), 502, nil, nil, nil, nil, nil, nil, `{}`, "bad gateway", "error",
 		).
 		WillReturnResult(sqlmock.NewResult(0, 2))
@@ -56,7 +56,7 @@ func TestGrokQuotaObservationRepo_ListBuildsOnlyPresentConditions(t *testing.T) 
 		`WHERE account_id = \$1 AND model = \$2 AND observed_at >= \$3 ORDER BY observed_at DESC, id DESC LIMIT \$4$`).
 		WithArgs(int64(5), "grok-4.7", since, 500).
 		WillReturnRows(sqlmock.NewRows(grokQuotaObservationTestColumns).
-			AddRow(int64(9), int64(5), "grok-4.7", at, 429, int64(8300), int64(0), nil, nil, "", nil, []byte(`{"retry-after":"30"}`), "slow down", "error"))
+			AddRow(int64(9), int64(5), "grok-4.7", at, 429, int64(8300), int64(0), nil, nil, "", "local:req-9", []byte(`{"retry-after":"30"}`), "slow down", "error"))
 
 	got, err := repo.ListGrokQuotaObservations(context.Background(), service.GrokQuotaObservationFilter{
 		AccountID: 5, Model: "grok-4.7", Since: &since, Limit: 500,
@@ -68,6 +68,7 @@ func TestGrokQuotaObservationRepo_ListBuildsOnlyPresentConditions(t *testing.T) 
 	require.Nil(t, got[0].TokensLimit)
 	require.Equal(t, "30", got[0].Headers["retry-after"])
 	require.Equal(t, "slow down", got[0].Message)
+	require.Equal(t, "local:req-9", got[0].RequestID)
 
 	mock.ExpectQuery(`(?s)FROM grok_quota_observations ORDER BY observed_at DESC, id DESC LIMIT \$1$`).
 		WithArgs(10).

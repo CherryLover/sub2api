@@ -26,3 +26,14 @@ func TestGrokQuotaObservationsMigration(t *testing.T) {
 	require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_grok_quota_observations_account_observed ON grok_quota_observations (account_id, observed_at)")
 	require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_grok_quota_observations_observed ON grok_quota_observations (observed_at)")
 }
+
+func TestGrokQuotaObservationsRequestIDMigration(t *testing.T) {
+	content, err := FS.ReadFile("253_grok_quota_observations_request_id.sql")
+	require.NoError(t, err)
+
+	sql := strings.Join(strings.Fields(string(content)), " ")
+	require.Contains(t, sql, "ALTER TABLE grok_quota_observations DROP COLUMN IF EXISTS request_tokens;")
+	require.Contains(t, sql, "ALTER TABLE grok_quota_observations ADD COLUMN IF NOT EXISTS request_id TEXT;")
+	require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_grok_quota_observations_request_id ON grok_quota_observations (request_id) WHERE request_id IS NOT NULL;")
+	require.NotContains(t, strings.ToUpper(sql), "CONCURRENTLY", "事务内迁移不能含 CONCURRENTLY")
+}

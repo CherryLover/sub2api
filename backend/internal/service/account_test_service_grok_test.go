@@ -257,7 +257,7 @@ func TestAccountTestService_Grok429WithoutQuotaHeadersUsesFallback(t *testing.T)
 
 	require.Error(t, err)
 	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.WithinDuration(t, before.Add(grokRateLimitFallbackCooldown), repo.resetAt, time.Second)
+	require.WithinDuration(t, before.Add(grokRateLimit429FallbackCooldown), repo.resetAt, time.Second)
 }
 
 func TestAccountTestService_GrokImageModelUsesImagesGenerations(t *testing.T) {
