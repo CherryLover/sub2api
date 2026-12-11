@@ -269,7 +269,7 @@ describe('QuotaWindowHistoryView', () => {
     })
   })
 
-  it('lists recent per-model throttles inline after the period list when ≤3, active highlighted', async () => {
+  it('lists recent per-model throttles as an always-expanded table after the period list, active highlighted', async () => {
     getQuotaWindowHistory.mockResolvedValue(makeResponse({ items: [makeRecord()] }))
     getById.mockResolvedValue({
       id: 7,
@@ -300,6 +300,7 @@ describe('QuotaWindowHistoryView', () => {
     const html = wrapper.html()
     expect(html.indexOf('data-test="period-list"')).toBeLessThan(html.indexOf('data-test="cooldown-panel"'))
     expect(wrapper.find('[data-test="cooldown-toggle"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-test="cooldown-th"]')).toHaveLength(8)
     expect(wrapper.get('[data-test="cooldown-count"]').text()).toBe('admin.accounts.modelCooldown.panel.count 3 2')
     const rows = wrapper.findAll('[data-test="cooldown-row"]')
     expect(rows.map((r) => [r.attributes('data-kind'), r.attributes('data-active')])).toEqual([
@@ -307,28 +308,30 @@ describe('QuotaWindowHistoryView', () => {
       ['rate_limit', 'true'],
       ['overload', 'false']
     ])
+    const cell = (i: number, name: string) => rows[i].get(`[data-test="cooldown-${name}"]`).text()
     // 最新的排最前：默认冷却的 502
-    expect(rows[0].text()).toContain('gpt-default')
-    expect(rows[0].get('[data-test="cooldown-reason"]').text()).toBe('admin.accounts.modelCooldown.text.overload 502')
-    expect(rows[0].get('[data-test="cooldown-wait"]').text()).toContain('admin.accounts.modelCooldown.text.defaultFor 5')
-    expect(rows[1].get('[data-test="cooldown-wait"]').text()).toContain('admin.accounts.modelCooldown.text.appliedUpstream 305')
+    expect(cell(0, 'model')).toBe('gpt-default')
+    expect(cell(0, 'code')).toBe('502')
+    expect(cell(0, 'reason')).toBe('admin.accounts.modelCooldown.text.overload 502')
+    expect(cell(0, 'suggested')).toBe('admin.accounts.modelCooldown.panel.noSuggestion')
+    expect(cell(0, 'actual')).toBe('admin.accounts.modelCooldown.panel.defaultSeconds 5')
+    expect(cell(1, 'suggested')).toBe('305s')
+    expect(cell(1, 'actual')).toBe('305s')
     // 已过期的 502 仍保留：上游建议未采用 + 实际冷却，状态「已恢复」
-    expect(rows[2].get('[data-test="cooldown-wait"]').text()).toContain(
-      'admin.accounts.modelCooldown.text.suggestedIgnored 305 · admin.accounts.modelCooldown.text.actual 5'
-    )
-    expect(rows[2].get('[data-test="cooldown-remaining"]').text()).toBe('admin.accounts.modelCooldown.notice.recovered')
+    expect(cell(2, 'suggested')).toBe('admin.accounts.modelCooldown.panel.notApplied 305')
+    expect(cell(2, 'actual')).toBe('5s')
+    expect(cell(2, 'state')).toBe('admin.accounts.modelCooldown.panel.recovered')
     expect(wrapper.text()).not.toContain('ancient')
   })
 
-  it('collapses more than 3 cooldown entries until clicked', async () => {
+  it('shows every cooldown entry without any collapse toggle', async () => {
     getQuotaWindowHistory.mockResolvedValue(makeResponse({ items: [makeRecord()] }))
     getById.mockResolvedValue({ id: 7, extra: { model_rate_limits: cooldownEntries(5) } })
     const wrapper = mountView()
     await flushPromises()
 
     expect(wrapper.find('[data-test="cooldown-count"]').text()).toContain('5')
-    expect(wrapper.findAll('[data-test="cooldown-row"]')).toHaveLength(0)
-    await wrapper.find('[data-test="cooldown-toggle"]').trigger('click')
+    expect(wrapper.find('[data-test="cooldown-toggle"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-test="cooldown-row"]')).toHaveLength(5)
   })
 

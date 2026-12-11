@@ -5,24 +5,28 @@ import { createI18n } from 'vue-i18n'
 
 import zh from '@/i18n/locales/zh'
 import AccountCooldownNotice from '../AccountCooldownNotice.vue'
-import { NOW_TICK_INTERVAL_MS, _resetNowTick } from '@/composables/useNowTick'
+import { NOW_TICK_INTERVAL_MS, _getNowTickState, _resetNowTick } from '@/composables/useNowTick'
 import type { Account } from '@/types'
+
+const { routerPush } = vi.hoisted(() => ({ routerPush: vi.fn() }))
+
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }) }))
 
 const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh } })
 
 const T0 = Date.UTC(2026, 11, 10, 3, 15, 0)
 const at = (offsetSec: number) => new Date(T0 + offsetSec * 1000).toISOString()
 
-const mountNotice = (extra: Record<string, unknown>) =>
+const mountNotice = (extra: Record<string, unknown>, attachTo?: HTMLElement) =>
   mount(AccountCooldownNotice, {
     props: { account: { id: 1, extra } as unknown as Account },
-    global: { plugins: [i18n] }
+    global: { plugins: [i18n] },
+    attachTo
   })
 
 const rowTexts = (wrapper: ReturnType<typeof mountNotice>) =>
   wrapper.findAll('[data-test="throttle-row"]').map((row) => ({
     kind: row.attributes('data-kind'),
-    active: row.attributes('data-active'),
     status: row.get('[data-test="throttle-status"]').text(),
     state: row.get('[data-test="throttle-state"]').text(),
     detail: row.get('[data-test="throttle-detail"]').text()
@@ -55,6 +59,7 @@ const rateLimit = (offset: number) => ({
 
 describe('AccountCooldownNotice', () => {
   beforeEach(() => {
+    routerPush.mockReset()
     vi.useFakeTimers()
     vi.setSystemTime(T0)
     _resetNowTick()
@@ -69,7 +74,7 @@ describe('AccountCooldownNotice', () => {
     expect(mountNotice({}).find('[data-test="cooldown-notice"]').exists()).toBe(false)
   })
 
-  it('lists per-model 502 / 429 newest first with suggestion vs applied cooldown', () => {
+  it('lists only active cooldowns newest first; recovered models take no space', () => {
     const wrapper = mountNotice({
       model_throttle_last: {
         'gpt-5': overload(-2),
@@ -79,49 +84,73 @@ describe('AccountCooldownNotice', () => {
       model_rate_limits: { 'gpt-5': overload(-2), 'gpt-4o': rateLimit(-10) }
     })
 
-    expect(wrapper.get('[data-test="cooldown-notice"]').attributes('data-state')).toBe('active')
     expect(rowTexts(wrapper)).toEqual([
-      {
-        kind: 'overload',
-        active: 'true',
-        status: '502',
-        state: '剩 3s',
-        detail: '2s前 · 上游建议 305s（未采用） · 实际冷却 5s'
-      },
-      { kind: 'rate_limit', active: 'true', status: '429', state: '剩 20s', detail: '10s前 · 按上游 30s 冷却' },
-      {
-        kind: 'overload',
-        active: 'false',
-        status: '502',
-        state: '已恢复',
-        detail: '2m 05s前 · 上游建议 305s（未采用） · 实际冷却 5s'
-      }
+      { kind: 'overload', status: '502', state: '剩 3s', detail: '2s前 · 上游建议 305s（未采用） · 实际冷却 5s' },
+      { kind: 'rate_limit', status: '429', state: '剩 20s', detail: '10s前 · 按上游 30s 冷却' }
     ])
+    expect(wrapper.text()).not.toContain('o3')
+    expect(wrapper.text()).not.toContain('已恢复')
     expect(wrapper.findAll('[data-test="throttle-row"]')[1].attributes('title')).toContain('上游 429 限流 · 按上游 30s 冷却')
     expect(wrapper.find('[data-test="throttle-more"]').exists()).toBe(false)
   })
 
-  it('keeps expired throttles as 已恢复 and folds rows beyond 3 into +N', async () => {
+  it('renders nothing when every throttle has already recovered', () => {
+    const wrapper = mountNotice({ model_throttle_last: { a: overload(-60), b: rateLimit(-600) } })
+    expect(wrapper.find('[data-test="cooldown-notice"]').exists()).toBe(false)
+  })
+
+  it('drops rows live as cooldowns expire, then disappears without a refresh', async () => {
     const wrapper = mountNotice({
-      model_throttle_last: {
-        a: overload(-1),
-        b: rateLimit(-20),
-        c: overload(-60),
-        d: rateLimit(-600),
-        e: overload(-3600)
-      }
+      model_throttle_last: { a: overload(-1), b: rateLimit(-20), c: rateLimit(-5), d: rateLimit(-2), e: overload(-3) }
     })
     expect(wrapper.findAll('[data-test="throttle-row"]')).toHaveLength(3)
     expect(wrapper.get('[data-test="throttle-more"]').text()).toBe('+2 个模型')
 
-    vi.advanceTimersByTime(NOW_TICK_INTERVAL_MS * 60)
+    // 5s 后两个 502（a、e）到期：剩 b / c / d 三个 429，「+N」随之消失
+    vi.advanceTimersByTime(NOW_TICK_INTERVAL_MS)
     await nextTick()
+    expect(wrapper.findAll('[data-test="throttle-row"]').map((r) => r.attributes('data-kind'))).toEqual([
+      'rate_limit',
+      'rate_limit',
+      'rate_limit'
+    ])
+    expect(wrapper.find('[data-test="throttle-more"]').exists()).toBe(false)
 
-    expect(wrapper.get('[data-test="cooldown-notice"]').attributes('data-state')).toBe('recovered')
-    expect(rowTexts(wrapper).map((r) => r.state)).toEqual(['已恢复', '已恢复', '已恢复'])
+    vi.advanceTimersByTime(NOW_TICK_INTERVAL_MS * 6)
+    await nextTick()
+    expect(wrapper.find('[data-test="cooldown-notice"]').exists()).toBe(false)
   })
 
-  it('drops throttles older than 24h unless still cooling', () => {
+  it('navigates to the account quota window page on click without bubbling to the row', async () => {
+    const host = document.createElement('div')
+    const rowClick = vi.fn()
+    host.addEventListener('click', rowClick)
+    document.body.appendChild(host)
+    const wrapper = mountNotice({ model_rate_limits: { 'gpt-5': rateLimit(-1) } }, host)
+
+    const notice = wrapper.get('[data-test="cooldown-notice"]')
+    expect(notice.element.tagName).toBe('BUTTON')
+    expect(notice.attributes('type')).toBe('button')
+    expect(notice.attributes('aria-label')).toBe('1 个模型冷却中，查看限流情况')
+
+    await notice.trigger('click')
+    expect(routerPush).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'AdminAccountQuotaWindows', params: { id: '1' } })
+    )
+    expect(rowClick).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+    host.remove()
+  })
+
+  it('releases the shared clock on unmount', () => {
+    const wrapper = mountNotice({ model_rate_limits: { 'gpt-5': rateLimit(-1) } })
+    expect(_getNowTickState().running).toBe(true)
+    wrapper.unmount()
+    expect(_getNowTickState()).toMatchObject({ subscribers: 0, running: false })
+  })
+
+  it('drops throttles older than 24h', () => {
     const wrapper = mountNotice({ model_throttle_last: { old: rateLimit(-25 * 3600) } })
     expect(wrapper.find('[data-test="cooldown-notice"]').exists()).toBe(false)
   })

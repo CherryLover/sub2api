@@ -7,6 +7,7 @@ import {
   cooldownStatusCode,
   hasActiveModelCooldown,
   listActiveCooldowns,
+  listActiveThrottleEvents,
   listThrottleEvents,
   readLastCooldownEvent,
   throttleKind
@@ -133,6 +134,18 @@ describe('modelCooldown', () => {
     expect(byModel['gpt-5'].record.reason).toBe('upstream_429')
     expect(byModel['gpt-4o'].active).toBe(true)
     expect(byModel['gpt-4o'].record.rate_limited_at).toBe(at(-5))
+  })
+
+  it('lists only still-cooling throttles for the account list', () => {
+    const account = acc({
+      model_throttle_last: {
+        recovered: { status_code: 502, rate_limited_at: at(-120), rate_limit_reset_at: at(-115) },
+        cooling: { status_code: 429, rate_limited_at: at(-2), rate_limit_reset_at: at(28) }
+      }
+    })
+    expect(listActiveThrottleEvents(account, NOW).map((e) => e.model)).toEqual(['cooling'])
+    expect(listActiveThrottleEvents(account, NOW + 28_000)).toEqual([])
+    expect(listActiveThrottleEvents(null, NOW)).toEqual([])
   })
 
   it('fingerprint changes when cooldown state changes', () => {

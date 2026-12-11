@@ -182,6 +182,11 @@ export function listThrottleEvents(account: AccountLike, nowMs: number): Throttl
     .sort((a, b) => (b.atMs || 0) - (a.atMs || 0) || a.model.localeCompare(b.model))
 }
 
+/** 仍在冷却中的限流事件（账号列表只展示这些；到期即从结果中消失） */
+export function listActiveThrottleEvents(account: AccountLike, nowMs: number): ThrottleEvent[] {
+  return listThrottleEvents(account, nowMs).filter((event) => event.active)
+}
+
 /** 行级指纹：自动刷新据此判断冷却状态是否变化（extra 是对象，引用比较不可靠） */
 export function cooldownFingerprint(account: AccountLike): string {
   const limits = readModelCooldowns(account)
