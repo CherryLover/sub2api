@@ -1,4 +1,4 @@
-// admin.accounts.quotaWindowHistory.* —— 账号 5h / 7d 周期明细页（/admin/accounts/:id/quota-windows）
+// admin.accounts.quotaWindowHistory.* —— 账号 5h / 7d 周期明细页（/admin/quota-windows?account=<id>）
 export default {
   title: '周期明细',
   description: '追踪该账号每一期上游 5 小时 / 7 天窗口的峰值利用率、请求数、Token 与按模型用量，跨期对比判断额度是否缩水。',
@@ -14,7 +14,15 @@ export default {
     window: '窗口',
     window5h: '5 小时',
     window7d: '7 天',
+    windowHint: '部分账号没有 5 小时限额，仅有 7 天限额',
+    windowUnavailable: '该账号没有此窗口的限额',
+    accountPlaceholder: '选择账号',
+    accountSearch: '搜索账号名称',
     accountsLoadFailed: '账号列表加载失败，仅可查看当前账号。'
+  },
+  noAccounts: {
+    title: '暂无可查看的账号',
+    description: '周期明细目前覆盖 OpenAI OAuth 账号，添加账号并产生用量后即可在这里查看。'
   },
   unsupported: {
     title: '“{name}” 没有上游 5h / 7d 窗口',

@@ -1,4 +1,4 @@
-// admin.accounts.quotaWindowHistory.* —— 账号 5h / 7d 周期明细页（/admin/accounts/:id/quota-windows）
+// admin.accounts.quotaWindowHistory.* —— 账号 5h / 7d 周期明细页（/admin/quota-windows?account=<id>）
 export default {
   title: 'Quota Windows',
   description:
@@ -15,7 +15,16 @@ export default {
     window: 'Window',
     window5h: '5 hours',
     window7d: '7 days',
+    windowHint: 'Some accounts have no 5-hour limit, only a 7-day limit',
+    windowUnavailable: 'This account has no limit for this window',
+    accountPlaceholder: 'Select an account',
+    accountSearch: 'Search accounts',
     accountsLoadFailed: 'Account list unavailable; only the current account is selectable.'
+  },
+  noAccounts: {
+    title: 'No accounts to inspect',
+    description:
+      'Quota windows currently cover OpenAI OAuth accounts. Add one and send some traffic to see its periods here.'
   },
   unsupported: {
     title: '"{name}" has no upstream 5h / 7d windows',

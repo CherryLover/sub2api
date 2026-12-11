@@ -18,6 +18,12 @@ import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveAdminEquivalentPath } from './adminRedirect'
 import { resolveRouteDocumentTitle } from './title'
 import {
+  QUOTA_WINDOWS_PATH,
+  QUOTA_WINDOW_LEGACY_ROUTE_NAME,
+  QUOTA_WINDOW_ROUTE_NAME,
+  redirectLegacyQuotaWindowRoute,
+} from '@/features/quota-window-history/entry'
+import {
   captureLoginEntryPath,
   isEntryRoute,
   isEntryRouteBlocked,
@@ -277,9 +283,15 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.accounts.description'
     }
   },
+  // 旧的账号下钻入口：保留路由名供 router.push 兼容，统一重定向到独立的周期明细页
   {
     path: '/admin/accounts/:id(\\d+)/quota-windows',
-    name: 'AdminAccountQuotaWindows',
+    name: QUOTA_WINDOW_LEGACY_ROUTE_NAME,
+    redirect: redirectLegacyQuotaWindowRoute
+  },
+  {
+    path: QUOTA_WINDOWS_PATH,
+    name: QUOTA_WINDOW_ROUTE_NAME,
     component: () => import('@/features/quota-window-history/QuotaWindowHistoryView.vue'),
     meta: {
       requiresAuth: true,

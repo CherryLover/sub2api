@@ -152,6 +152,7 @@ export default {
     promptAudit: 'Prompt Audit',
     auditLogs: 'Audit Logs',
     modelAvailability: 'Model Availability',
+    quotaWindows: 'Quota Windows',
     groupAccess: 'Access & Config',
     groupUpstream: 'Upstream Resources',
     groupRuntime: 'Runtime Status',
