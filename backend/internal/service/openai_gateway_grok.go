@@ -65,7 +65,13 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	// OpenAI /responses/compact is not a native xAI endpoint. Convert it into a
 	// normal Grok Responses turn that asks for a structured summary, then map the
 	// reply back to an OpenAI compaction item on the way out.
-	if isOpenAIResponsesCompactPath(c) {
+	// Codex remote compaction v2 (stream + compaction_trigger) reuses the same
+	// conversion; the unary reply is re-streamed as v2 SSE by the compact bridge.
+	grokCompactionV2 := isGrokRemoteCompactionV2Request(body, reqStream)
+	if grokCompactionV2 {
+		defer beginGrokRemoteCompactionV2(c)()
+	}
+	if isGrokCompactTurn(c) {
 		patchedBody, err = buildGrokCompactRequestBody(patchedBody)
 		if err != nil {
 			return nil, err
@@ -202,7 +208,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	searchCount := 0
 	imageCount := 0
 	var imageOutputSizes []string
-	if reqStream {
+	if reqStream && !grokCompactionV2 {
 		maxLineSize := defaultMaxLineSize
 		if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 			maxLineSize = s.cfg.Gateway.MaxLineSize
@@ -495,6 +501,10 @@ func patchGrokResponsesBodyBase(body []byte, upstreamModel string) ([]byte, erro
 		}
 	}
 	out, err = sanitizeGrokResponsesUnsupportedFields(out)
+	if err != nil {
+		return nil, err
+	}
+	out, err = stripGrokCompactionTriggerItems(out)
 	if err != nil {
 		return nil, err
 	}
