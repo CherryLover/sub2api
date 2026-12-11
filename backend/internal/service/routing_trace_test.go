@@ -254,3 +254,66 @@ func TestRoutingTraceContextRoundTrip(t *testing.T) {
 	require.Same(t, trace, RoutingTraceFromContext(ctx))
 	require.Nil(t, RoutingTraceFromContext(context.Background()))
 }
+
+// recordRoutingAttempts 让 accounts 个账号依次各失败 perAccount 次：
+// 同账号重试到最后一次再换号，模拟生产里 4 账号 × 4 次的重试链。
+func recordRoutingAttempts(trace *RoutingTrace, accounts, perAccount int) {
+	for id := 1; id <= accounts; id++ {
+		account := &Account{ID: int64(id), Name: "acc"}
+		for n := 1; n <= perAccount; n++ {
+			trace.BeginAttempt(account)
+			trace.EndAttempt(http.StatusBadGateway, true, nil)
+			trace.ResolveAttempt(routingTestNext(n, perAccount))
+		}
+	}
+}
+
+func routingTestNext(n, last int) string {
+	if n < last {
+		return RoutingNextSameAccount
+	}
+	return RoutingNextSwitch
+}
+
+func distinctAttemptAccounts(attempts []RoutingAttempt) int {
+	seen := make(map[int64]struct{}, len(attempts))
+	for _, a := range attempts {
+		seen[a.AccountID] = struct{}{}
+	}
+	return len(seen)
+}
+
+func TestRoutingTraceDiagnosisKeepsSixteenAttempts(t *testing.T) {
+	trace := NewRoutingTrace(RoutingTraceMeta{RequestID: "req-16"})
+	recordRoutingAttempts(trace, 4, 4)
+
+	diagnosis := trace.Diagnosis("")
+	require.NotNil(t, diagnosis)
+	require.Len(t, diagnosis.Attempts, minInt(16, RoutingDiagnosisMaxAttempts))
+	require.Equal(t, 1, diagnosis.Attempts[0].Attempt)
+	require.Equal(t, 4, distinctAttemptAccounts(diagnosis.allAttempts()))
+}
+
+func TestRoutingTraceDiagnosisTruncatesAttemptsButNotTried(t *testing.T) {
+	trace := NewRoutingTrace(RoutingTraceMeta{RequestID: "req-30"})
+	recordRoutingAttempts(trace, 5, 6)
+
+	diagnosis := trace.Diagnosis("")
+	require.NotNil(t, diagnosis)
+	require.Len(t, diagnosis.Attempts, RoutingDiagnosisMaxAttempts)
+	require.Equal(t, 30-RoutingDiagnosisMaxAttempts+1, diagnosis.Attempts[0].Attempt)
+	require.Equal(t, 30, diagnosis.Attempts[RoutingDiagnosisMaxAttempts-1].Attempt)
+	require.Equal(t, 4, distinctAttemptAccounts(diagnosis.Attempts), "截断视图丢了账号 1")
+	require.Equal(t, 5, distinctAttemptAccounts(diagnosis.allAttempts()))
+	require.Len(t, diagnosis.allAttempts(), 30)
+}
+
+func TestRoutingTraceInfoKeepsLastAttempts(t *testing.T) {
+	trace := NewRoutingTrace(RoutingTraceMeta{RequestID: "req-info-30"})
+	recordRoutingAttempts(trace, 5, 6)
+
+	info := trace.Info()
+	require.NotNil(t, info)
+	require.Len(t, info.Attempts, RoutingInfoMaxAttempts)
+	require.Equal(t, 30, info.Attempts[RoutingInfoMaxAttempts-1].Attempt)
+}

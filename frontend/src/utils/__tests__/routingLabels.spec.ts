@@ -98,6 +98,15 @@ describe('diagnosis helpers', () => {
     })).toBe('2 个候选 · 2 个试过')
   })
 
+  it('prefers summary.tried over the truncated attempts list', () => {
+    expect(candidatesSummaryLabel(t, {
+      pool_size: 4,
+      candidates: [],
+      attempts: [{ attempt: 5, account_id: 2, account_name: 'b', status_code: 502, duration_ms: 1, next: 'give_up' }],
+      summary: { total: 4, in_pool: 4, eligible: 4, tried: 4 }
+    })).toBe('4 个候选 · 4 个试过')
+  })
+
   it('derives the dominant reason when the diagnosis has none', () => {
     expect(dominantReason({ ...diagnosisFixture, reason: undefined })).toBe('model_not_supported')
     expect(dominantReason({ pool_size: 0, candidates: [] })).toBe('empty_pool')
