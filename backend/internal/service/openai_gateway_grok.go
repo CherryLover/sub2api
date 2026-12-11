@@ -70,6 +70,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	grokCompactionV2 := isGrokRemoteCompactionV2Request(body, reqStream)
 	if grokCompactionV2 {
 		defer beginGrokRemoteCompactionV2(c)()
+		// 标记生效后补启下游心跳：unary 摘要可能静默数分钟（defer 先停拍再复位标记）。
+		defer s.startGrokCompactionV2Keepalive(c)()
 	}
 	if isGrokCompactTurn(c) {
 		patchedBody, err = buildGrokCompactRequestBody(patchedBody)
@@ -199,7 +201,13 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 				SameAccountRetryMax:      retryMax,
 			}
 		}
-		return s.handleErrorResponse(ctx, resp, c, account, patchedBody, upstreamModel)
+		handle := func() (*OpenAIForwardResult, error) {
+			return s.handleErrorResponse(ctx, resp, c, account, patchedBody, upstreamModel)
+		}
+		if grokCompactionV2 {
+			return handleGrokCompactionV2ErrorResponse(handle, c)
+		}
+		return handle()
 	}
 
 	// Attach model so rate-limit snapshots can fan out a team+model cool.
