@@ -486,6 +486,9 @@ type OpenAIGatewayService struct {
 	// 剥离跨账号回带（openai_codex_turn_state.go）。
 	openaiCodexTurnStateOrigins sync.Map
 	openaiCodexTurnStateWrites  atomic.Uint64
+
+	// grokQuotaObserver: Grok 额度观测流水（只采集，不参与调度），见 grok_quota_observer.go。
+	grokQuotaObserver *GrokQuotaObserver
 }
 
 // NewOpenAIGatewayService creates a new OpenAIGatewayService

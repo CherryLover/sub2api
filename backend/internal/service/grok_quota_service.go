@@ -58,6 +58,9 @@ type GrokQuotaService struct {
 	settingService *SettingService
 	cfg            *config.Config
 	probeFlight    singleflight.Group
+
+	// grokQuotaObserver: 主动探测结果同样写入额度观测流水。
+	grokQuotaObserver *GrokQuotaObserver
 }
 
 func NewGrokQuotaService(
@@ -182,6 +185,10 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 
 	snapshot := xai.ObserveQuotaHeaders(resp.Header, resp.StatusCode, "active_probe")
 	stampGrokQuotaSnapshotForPlan(account, snapshot, probeModel)
+	s.observeGrokQuota(grokQuotaObservationInput{
+		Account: account, Model: probeModel, Source: GrokQuotaObservationSourceProbe,
+		StatusCode: resp.StatusCode, Headers: resp.Header, Snapshot: snapshot,
+	})
 	resetAt, resetSource, limited := grokRateLimitReset(snapshot, time.Now())
 	if limited {
 		normalizeGrokExhaustedWindowResets(snapshot, resetAt, time.Now())

@@ -34,9 +34,9 @@ const (
 // Size caps. Diagnosis/info JSON is persisted per row, so it stays small.
 const (
 	RoutingDiagnosisMaxCandidates = 20
-	RoutingDiagnosisMaxAttempts   = 12
+	RoutingDiagnosisMaxAttempts   = 24
 	RoutingInfoMaxCandidates      = 10
-	RoutingInfoMaxAttempts        = 12
+	RoutingInfoMaxAttempts        = 24
 
 	routingTraceMaxRecordedCandidates = 64
 	routingTraceMaxRecordedAttempts   = 32
@@ -602,16 +602,20 @@ func (t *RoutingTrace) Diagnosis(reason string) *RoutingDiagnosis {
 	for _, rec := range t.candidates {
 		traced = append(traced, rec.toCandidate())
 	}
+	// recorded 是完整尝试记录；Attempts 只是它末尾 N 条的视图（落库用），
+	// tried / 分组快照等统计一律读 recorded，不受截断影响。
+	recorded := lastRoutingAttempts(t.attempts, len(t.attempts))
 	return &RoutingDiagnosis{
 		GroupID:    t.meta.GroupID,
 		GroupName:  t.meta.GroupName,
 		Model:      t.meta.Model,
 		PoolSize:   t.pool,
 		Candidates: traced[:minInt(len(traced), RoutingDiagnosisMaxCandidates)],
-		Attempts:   lastRoutingAttempts(t.attempts, RoutingDiagnosisMaxAttempts),
+		Attempts:   tailRoutingAttempts(recorded, RoutingDiagnosisMaxAttempts),
 		Reason:     reason,
 		Raw:        t.selectErr,
 		traced:     traced,
+		recorded:   recorded,
 		selection:  t.selection,
 	}
 }
@@ -736,16 +740,22 @@ func (r routingCandidateRecord) toCandidate() RoutingCandidate {
 	return out
 }
 
+// tailRoutingAttempts 返回末尾至多 max 条的视图，与入参共享底层数组。
+func tailRoutingAttempts(attempts []RoutingAttempt, max int) []RoutingAttempt {
+	if len(attempts) > max {
+		return attempts[len(attempts)-max:]
+	}
+	return attempts
+}
+
+// lastRoutingAttempts 复制末尾至多 max 条；空记录返回 nil。
 func lastRoutingAttempts(attempts []RoutingAttempt, max int) []RoutingAttempt {
-	if len(attempts) == 0 {
+	tail := tailRoutingAttempts(attempts, max)
+	if len(tail) == 0 {
 		return nil
 	}
-	start := 0
-	if len(attempts) > max {
-		start = len(attempts) - max
-	}
-	out := make([]RoutingAttempt, len(attempts)-start)
-	copy(out, attempts[start:])
+	out := make([]RoutingAttempt, len(tail))
+	copy(out, tail)
 	return out
 }
 

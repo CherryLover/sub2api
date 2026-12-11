@@ -152,6 +152,7 @@ export default {
     promptAudit: '提示词审计',
     auditLogs: '操作日志',
     modelAvailability: '模型可用性',
+    quotaWindows: '周期明细',
     groupAccess: '接入配置',
     groupUpstream: '上游资源',
     groupRuntime: '运行状态',

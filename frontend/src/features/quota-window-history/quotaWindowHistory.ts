@@ -9,18 +9,23 @@
 import type {
   Account,
   QuotaWindowHistoryRecord,
-  QuotaWindowModelBreakdown
+  QuotaWindowModelBreakdown,
+  QuotaWindowType
 } from '@/types'
 import { formatDateLocalInput } from '@/utils/format'
 import { isQuotaWindowHistorySupported } from './entry'
 
 export {
   DEFAULT_QUOTA_WINDOW,
+  QUOTA_WINDOW_LEGACY_ROUTE_NAME,
   QUOTA_WINDOW_ROUTE_NAME,
   QUOTA_WINDOW_TYPES,
+  QUOTA_WINDOWS_PATH,
   isQuotaWindowHistorySupported,
   normalizeQuotaWindowType,
-  quotaWindowRoute
+  parseQuotaWindowAccountId,
+  quotaWindowRoute,
+  redirectLegacyQuotaWindowRoute
 } from './entry'
 
 export const QUOTA_WINDOW_HISTORY_LIMIT = 60
@@ -28,6 +33,24 @@ export const QUOTA_WINDOW_HISTORY_LIMIT = 60
 export const FULL_EQUIVALENT_MIN_UTILIZATION = 5
 /** 最新封存期满额折算低于历史中位数超过该比例，即提示疑似缩水 */
 export const SHRINK_ALERT_RATIO = 0.15
+/** 窗口可用性探测的样本量：不带 window_type 取最新若干期，5h 每 5 小时一期，足够命中 */
+export const QUOTA_WINDOW_PROBE_LIMIT = 20
+
+/* -------------------------------- 窗口可用性 ------------------------------- */
+
+/**
+ * 部分账号（如部分 OpenAI 账号）上游只有 7 天限额、没有 5 小时限额。
+ * 5h 窗口密集，探测样本里有 7d 却一条 5h 都没有，即判定该账号无 5h；
+ * 样本为空（尚无任何记录）时不下结论，保持用户原选择。
+ */
+export function lacksFiveHourWindow(items: Array<Pick<QuotaWindowHistoryRecord, 'window_type'>>): boolean {
+  return items.some((item) => item.window_type === '7d') && !items.some((item) => item.window_type === '5h')
+}
+
+/** 无 5h 的账号强制落到 7d；其余情况尊重 URL 上的选择 */
+export function preferQuotaWindow(requested: QuotaWindowType, lacks5h: boolean): QuotaWindowType {
+  return lacks5h ? '7d' : requested
+}
 
 /* ---------------------------------- 折算 --------------------------------- */
 
@@ -170,7 +193,7 @@ export interface QuotaWindowAccountOption {
   type: string
 }
 
-/** 下拉只列支持的账号；当前账号即便不支持也保留，保证选中态可见 */
+/** 下拉只列支持的账号；当前账号即便不在列表里（如从账号页下钻的 Anthropic 账号）也保留，保证选中态可见 */
 export function buildAccountOptions(
   accounts: Array<Pick<Account, 'id' | 'name' | 'platform' | 'type'>>,
   current: QuotaWindowAccountOption | null

@@ -39,6 +39,7 @@ func ProvideAdminHandlers(
 	promptAuditHandler *securityaudit.PromptAdminHandler,
 	auditLogHandler *admin.AuditLogHandler,
 	topologyHandler *admin.TopologyHandler,
+	grokQuotaObservationHandler *admin.GrokQuotaObservationHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	openAIGatewayService *service.OpenAIGatewayService,
@@ -77,6 +78,7 @@ func ProvideAdminHandlers(
 		PromptAudit:           promptAuditHandler,
 		AuditLog:              auditLogHandler,
 		Topology:              topologyHandler,
+		GrokQuotaObservation:  grokQuotaObservationHandler,
 	}
 }
 
@@ -231,6 +233,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewChannelHandler,
 	admin.NewAuditLogHandler,
 	admin.NewTopologyHandler,
+	admin.NewGrokQuotaObservationHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

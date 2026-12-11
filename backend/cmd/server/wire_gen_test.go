@@ -61,6 +61,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		&service.UsageCleanupService{},
 		idempotencyCleanupSvc,
 		nil, // accountQuotaWindow
+		nil, // grokQuotaObserver
 		pricingSvc,
 		billingCacheSvc,
 		&service.UsageRecordWorkerPool{},

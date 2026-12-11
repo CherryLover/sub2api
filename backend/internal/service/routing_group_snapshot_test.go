@@ -325,3 +325,32 @@ func TestRoutingDiagnosisEstimatedBytesCountsTraced(t *testing.T) {
 	require.Greater(t, capped.EstimatedBytes(), decoded.EstimatedBytes())
 	require.Equal(t, 128+5*192, decoded.EstimatedBytes())
 }
+
+// 生产案例：截断后的 attempts 从 #5 开始，tried 却必须按完整记录统计。
+func TestRoutingGroupSnapshotTriedUsesFullAttempts(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		accounts, attempts int
+	}{
+		{name: "4x4", accounts: 4, attempts: 4},
+		{name: "7x4 beyond cap", accounts: 7, attempts: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := NewRoutingTrace(RoutingTraceMeta{RequestID: "req-tried"})
+			recordRoutingAttempts(trace, tc.accounts, tc.attempts)
+			d := trace.Diagnosis("")
+			require.NotNil(t, d)
+
+			members := make([]routingGroupMember, 0, tc.accounts)
+			for id := int64(1); id <= int64(tc.accounts); id++ {
+				members = append(members, routingSnapshotMember(routingSnapshotActive(id)))
+			}
+			attachRoutingGroupSnapshot(context.Background(), d, members, "")
+
+			require.Equal(t, tc.accounts, d.Summary.Tried)
+			first := routingSnapshotByID(d.GroupAccounts)[1]
+			require.Equal(t, RoutingStageTried, first.Stage)
+			require.Equal(t, []int{1, 2, 3, 4}, first.Attempts)
+		})
+	}
+}

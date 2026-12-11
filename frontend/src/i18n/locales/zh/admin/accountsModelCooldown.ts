@@ -3,7 +3,8 @@ export default {
   notice: {
     recovered: '已恢复',
     remaining: '剩 {time}',
-    more: '+{n} 个模型'
+    more: '+{n} 个模型',
+    open: '{n} 个模型冷却中，查看限流情况'
   },
   panel: {
     title: '限流情况',
@@ -11,12 +12,22 @@ export default {
     count: '{count} 个模型 · {active} 个冷却中',
     empty: '近 24 小时没有模型触发上游限流或过载。',
     loadFailed: '账号信息加载失败，无法显示限流情况。',
-    expand: '展开 {count} 条',
-    collapse: '收起',
-    reason: '上游错误',
-    wait: '冷却',
-    when: '发生',
-    state: '状态'
+    columns: {
+      model: '模型',
+      statusCode: '状态码',
+      upstreamError: '上游错误',
+      suggested: '上游建议等待',
+      actual: '实际冷却',
+      triggeredAt: '触发时间',
+      resetAt: '恢复时间',
+      state: '状态'
+    },
+    noSuggestion: '上游未给出',
+    notApplied: '{n}s（未采用）',
+    defaultCooldown: '默认冷却',
+    defaultSeconds: '默认 {n}s',
+    cooling: '冷却中 · 剩 {time}',
+    recovered: '已恢复'
   },
   // 冷却文案（utils/cooldownText.ts）：上游错误 · 上游建议 · 实际冷却
   text: {

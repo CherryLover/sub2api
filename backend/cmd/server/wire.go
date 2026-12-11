@@ -83,6 +83,7 @@ func provideCleanup(
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
 	accountQuotaWindow *service.AccountQuotaWindowWorker,
+	grokQuotaObserver *service.GrokQuotaObserver,
 	pricing *service.PricingService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
@@ -212,6 +213,12 @@ func provideCleanup(
 			{"AccountQuotaWindowWorker", func() error {
 				if accountQuotaWindow != nil {
 					accountQuotaWindow.Stop()
+				}
+				return nil
+			}},
+			{"GrokQuotaObserver", func() error {
+				if grokQuotaObserver != nil {
+					grokQuotaObserver.Stop()
 				}
 				return nil
 			}},
