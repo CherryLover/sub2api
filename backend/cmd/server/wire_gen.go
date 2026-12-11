@@ -230,9 +230,12 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	topologyHub := service.ProvideTopologyHub()
 	topologyService := service.ProvideTopologyService(topologyHub, adminService, concurrencyService)
 	topologyHandler := admin.NewTopologyHandler(topologyService)
+	grokQuotaObservationRepository := repository.NewGrokQuotaObservationRepository(db)
+	grokQuotaObserver := service.ProvideGrokQuotaObserver(grokQuotaObservationRepository, openAIGatewayService, grokQuotaService)
+	grokQuotaObservationHandler := admin.NewGrokQuotaObservationHandler(grokQuotaObserver)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, accountTestService, settingService, leaderLockCache, db)
 	ollamaCloudUsageService := service.ProvideOllamaCloudUsageService(accountRepository, httpUpstream, settingService, secretEncryptor, configConfig, leaderLockCache, db)
-	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accountHandler, dataManagementHandler, backupHandler, notificationBarkHandler, notificationErrorDigestHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, settingHandler, opsHandler, systemHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, promptAdminHandler, auditLogHandler, topologyHandler, upstreamBillingProbeService, ollamaCloudUsageService, openAIGatewayService, opsService)
+	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accountHandler, dataManagementHandler, backupHandler, notificationBarkHandler, notificationErrorDigestHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, settingHandler, opsHandler, systemHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, promptAdminHandler, auditLogHandler, topologyHandler, grokQuotaObservationHandler, upstreamBillingProbeService, ollamaCloudUsageService, openAIGatewayService, opsService)
 	usageRecordWorkerPool := service.NewUsageRecordWorkerPool(configConfig)
 	userMsgQueueCache := repository.NewUserMsgQueueCache(redisClient)
 	userMessageQueueService := service.ProvideUserMessageQueueService(userMsgQueueCache, rpmCache, configConfig)
@@ -283,7 +286,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, configConfig)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(configConfig, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsErrorDigestService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, usageCleanupService, idempotencyCleanupService, accountQuotaWindowWorker, pricingService, billingCacheService, usageRecordWorkerPool, oAuthService, openAIOAuthService, geminiOAuthService, geminiCachedContentService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, auditLogService, promptService)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsErrorDigestService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, usageCleanupService, idempotencyCleanupService, accountQuotaWindowWorker, grokQuotaObserver, pricingService, billingCacheService, usageRecordWorkerPool, oAuthService, openAIOAuthService, geminiOAuthService, geminiCachedContentService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, auditLogService, promptService)
 	application := &Application{
 		Server:      httpServer,
 		PromptAudit: promptService,
@@ -327,6 +330,7 @@ func provideCleanup(
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
 	accountQuotaWindow *service.AccountQuotaWindowWorker,
+	grokQuotaObserver *service.GrokQuotaObserver,
 	pricing *service.PricingService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
@@ -455,6 +459,12 @@ func provideCleanup(
 			{"AccountQuotaWindowWorker", func() error {
 				if accountQuotaWindow != nil {
 					accountQuotaWindow.Stop()
+				}
+				return nil
+			}},
+			{"GrokQuotaObserver", func() error {
+				if grokQuotaObserver != nil {
+					grokQuotaObserver.Stop()
 				}
 				return nil
 			}},

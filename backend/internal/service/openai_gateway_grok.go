@@ -1570,6 +1570,10 @@ func (s *OpenAIGatewayService) updateGrokUsageFromResponse(ctx context.Context, 
 		return
 	}
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
+	s.observeGrokQuota(grokQuotaObservationInput{
+		Account: account, Model: grokRequestedModelFromCtx(ctx), Source: GrokQuotaObservationSourceResponse,
+		StatusCode: statusCode, Headers: headers, Snapshot: snapshot,
+	})
 	s.updateGrokUsageSnapshot(ctx, account, snapshot)
 }
 
@@ -1838,6 +1842,11 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 	if s == nil || account == nil {
 		return
 	}
+	// 每个上游错误都入观测流水（含内容审核拒绝与无额度头的错误），先于任何早退分支。
+	s.observeGrokQuota(grokQuotaObservationInput{
+		Account: account, Model: grokRequestedModelFromCtx(ctx), Source: GrokQuotaObservationSourceError,
+		StatusCode: statusCode, Headers: headers, Body: responseBody,
+	})
 	if isGrokContentPolicyRejection(statusCode, responseBody) {
 		return
 	}

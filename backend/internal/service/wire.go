@@ -593,6 +593,20 @@ func ProvideAccountQuotaWindowWorker(
 	return worker
 }
 
+// ProvideGrokQuotaObserver 创建并启动 Grok 额度观测流水 worker，
+// 同时注入网关（转发响应 / 上游错误）与额度服务（主动探测）两个采集点。
+func ProvideGrokQuotaObserver(
+	repo GrokQuotaObservationRepository,
+	openAIGatewayService *OpenAIGatewayService,
+	grokQuotaService *GrokQuotaService,
+) *GrokQuotaObserver {
+	observer := NewGrokQuotaObserver(repo)
+	openAIGatewayService.SetGrokQuotaObserver(observer)
+	grokQuotaService.SetGrokQuotaObserver(observer)
+	observer.Start()
+	return observer
+}
+
 // ProvideScheduledTestService creates ScheduledTestService.
 func ProvideScheduledTestService(
 	planRepo ScheduledTestPlanRepository,
@@ -887,6 +901,7 @@ var ProviderSet = wire.NewSet(
 	ProvideSystemOperationLockService,
 	ProvideIdempotencyCleanupService,
 	ProvideAccountQuotaWindowWorker,
+	ProvideGrokQuotaObserver,
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
 	NewGroupCapacityService,

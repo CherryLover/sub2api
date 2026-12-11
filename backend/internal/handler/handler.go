@@ -35,6 +35,7 @@ type AdminHandlers struct {
 	PromptAudit           *securityaudit.PromptAdminHandler
 	AuditLog              *admin.AuditLogHandler
 	Topology              *admin.TopologyHandler
+	GrokQuotaObservation  *admin.GrokQuotaObservationHandler
 }
 
 // Handlers contains all HTTP handlers
