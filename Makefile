@@ -39,6 +39,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/errorDiagnosis/__tests__/RoutingMscTables.spec.ts \
 	src/utils/__tests__/errorDiagnosisChecks.spec.ts \
 	src/features/quota-window-history/__tests__/QuotaWindowHistoryView.spec.ts \
+	src/router/__tests__/quotaWindowsRoute.spec.ts \
 	src/components/account/__tests__/AccountCooldownNotice.spec.ts \
 	src/components/account/__tests__/AccountStatusIndicator.expiry.spec.ts \
 	src/utils/__tests__/modelCooldown.spec.ts \

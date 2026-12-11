@@ -38,26 +38,31 @@
     </div>
 
     <div class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
-      <label class="flex min-w-0 flex-1 flex-col gap-1 sm:max-w-sm">
+      <div class="flex min-w-0 flex-1 flex-col gap-1 sm:max-w-sm">
         <span class="text-[11px] font-medium text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.quotaWindowHistory.toolbar.account') }}
         </span>
-        <select
+        <Select
           data-test="account-select"
-          class="input h-9 py-1 text-sm"
-          :value="accountId"
-          @change="onAccountChange"
-        >
-          <option v-for="option in accounts" :key="option.id" :value="option.id">
-            {{ option.name }} · {{ option.platform }}/{{ option.type }}
-          </option>
-        </select>
-      </label>
+          :model-value="accountId || null"
+          :options="accountSelectOptions"
+          :searchable="true"
+          :aria-label="t('admin.accounts.quotaWindowHistory.toolbar.account')"
+          :placeholder="t('admin.accounts.quotaWindowHistory.toolbar.accountPlaceholder')"
+          :search-placeholder="t('admin.accounts.quotaWindowHistory.toolbar.accountSearch')"
+          @update:model-value="onAccountChange"
+        />
+      </div>
 
       <div class="flex flex-col gap-1">
-        <span class="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+        <div class="inline-flex items-center text-[11px] font-medium text-gray-500 dark:text-gray-400">
           {{ t('admin.accounts.quotaWindowHistory.toolbar.window') }}
-        </span>
+          <HelpTooltip
+            data-test="window-hint"
+            width-class="w-56"
+            :content="t('admin.accounts.quotaWindowHistory.toolbar.windowHint')"
+          />
+        </div>
         <div
           role="radiogroup"
           :aria-label="t('admin.accounts.quotaWindowHistory.toolbar.window')"
@@ -69,12 +74,14 @@
             type="button"
             role="radio"
             :aria-checked="option.value === windowType"
+            :disabled="option.disabled"
+            :title="option.disabled ? t('admin.accounts.quotaWindowHistory.toolbar.windowUnavailable') : undefined"
             :data-test="`window-${option.value}`"
             :class="[
-              'min-w-[72px] rounded-lg px-3 text-sm font-medium transition-all duration-150 active:scale-95',
+              'min-w-[72px] rounded-lg px-3 text-sm font-medium transition-all duration-150 enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-40',
               option.value === windowType
                 ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-800 dark:text-primary-300'
-                : 'text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
+                : 'text-gray-500 enabled:hover:text-gray-800 dark:text-gray-400 dark:enabled:hover:text-gray-200'
             ]"
             @click="emit('update:windowType', option.value)"
           >
@@ -98,14 +105,18 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import type { QuotaWindowType } from '@/types'
-import type { QuotaWindowAccountOption } from '../quotaWindowHistory'
+import { QUOTA_WINDOW_TYPES, type QuotaWindowAccountOption } from '../quotaWindowHistory'
 
-defineProps<{
+const props = defineProps<{
   accounts: QuotaWindowAccountOption[]
   accountId: number
   windowType: QuotaWindowType
+  /** 当前账号没有数据的窗口（如无 5h 限额的账号），对应按钮置灰 */
+  disabledWindows: QuotaWindowType[]
   loading: boolean
   accountsLoadFailed: boolean
 }>()
@@ -119,13 +130,23 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const windowOptions = computed<Array<{ value: QuotaWindowType; label: string }>>(() => [
-  { value: '5h', label: t('admin.accounts.quotaWindowHistory.toolbar.window5h') },
-  { value: '7d', label: t('admin.accounts.quotaWindowHistory.toolbar.window7d') }
-])
+const accountSelectOptions = computed(() =>
+  props.accounts.map((option) => ({
+    value: option.id,
+    label: `${option.name} · ${option.platform}/${option.type}`
+  }))
+)
 
-function onAccountChange(event: Event): void {
-  const id = Number((event.target as HTMLSelectElement).value)
-  if (Number.isFinite(id) && id > 0) emit('update:accountId', id)
+const windowOptions = computed(() =>
+  QUOTA_WINDOW_TYPES.map((value) => ({
+    value,
+    label: t(`admin.accounts.quotaWindowHistory.toolbar.window${value}`),
+    disabled: props.disabledWindows.includes(value)
+  }))
+)
+
+function onAccountChange(value: string | number | boolean | null): void {
+  const id = Number(value)
+  if (Number.isInteger(id) && id > 0) emit('update:accountId', id)
 }
 </script>

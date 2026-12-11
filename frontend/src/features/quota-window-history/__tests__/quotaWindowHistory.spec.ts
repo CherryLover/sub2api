@@ -9,9 +9,13 @@ import {
   estimateFullEquivalent,
   formatUtilization,
   isQuotaWindowHistorySupported,
+  lacksFiveHourWindow,
   median,
   normalizeQuotaWindowType,
+  parseQuotaWindowAccountId,
+  preferQuotaWindow,
   quotaWindowRoute,
+  redirectLegacyQuotaWindowRoute,
   resolveFullEquivalentTokens,
   summarizeFullEquivalentDrift,
   type QuotaWindowTrendPoint
@@ -76,12 +80,44 @@ describe('window type & route', () => {
     expect(normalizeQuotaWindowType(undefined)).toBe('5h')
   })
 
-  it('builds the named route with window query', () => {
+  it('builds the standalone route with account + window query', () => {
     expect(quotaWindowRoute(7, '7d')).toEqual({
-      name: 'AdminAccountQuotaWindows',
-      params: { id: '7' },
-      query: { window: '7d' }
+      name: 'AdminQuotaWindows',
+      query: { account: '7', window: '7d' }
     })
+    expect(quotaWindowRoute(7)).toEqual({ name: 'AdminQuotaWindows', query: { account: '7', window: '5h' } })
+  })
+
+  it('parses ?account= as a positive integer, otherwise 0', () => {
+    expect(parseQuotaWindowAccountId('12')).toBe(12)
+    expect(parseQuotaWindowAccountId(['3', '4'])).toBe(3)
+    for (const raw of [undefined, null, '', '0', '-1', '1.5', 'abc']) {
+      expect(parseQuotaWindowAccountId(raw), String(raw)).toBe(0)
+    }
+  })
+
+  it('redirects the legacy per-account route and keeps its query', () => {
+    expect(redirectLegacyQuotaWindowRoute({ params: { id: '7' }, query: { window: '7d' } })).toEqual({
+      name: 'AdminQuotaWindows',
+      query: { window: '7d', account: '7' }
+    })
+  })
+})
+
+describe('window availability', () => {
+  it('flags accounts whose sample has 7d but no 5h', () => {
+    expect(lacksFiveHourWindow([{ window_type: '7d' }, { window_type: '7d' }])).toBe(true)
+    expect(lacksFiveHourWindow([{ window_type: '7d' }, { window_type: '5h' }])).toBe(false)
+    expect(lacksFiveHourWindow([{ window_type: '5h' }])).toBe(false)
+    // 尚无任何记录时不下结论
+    expect(lacksFiveHourWindow([])).toBe(false)
+  })
+
+  it('forces 7d only when 5h is missing', () => {
+    expect(preferQuotaWindow('5h', true)).toBe('7d')
+    expect(preferQuotaWindow('7d', true)).toBe('7d')
+    expect(preferQuotaWindow('5h', false)).toBe('5h')
+    expect(preferQuotaWindow('7d', false)).toBe('7d')
   })
 })
 

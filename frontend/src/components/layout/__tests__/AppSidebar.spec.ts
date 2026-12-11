@@ -143,6 +143,7 @@ const LABELS = {
   channelPricing: '渠道定价',
   channelMonitor: '渠道监控',
   accounts: '账号管理',
+  quotaWindows: '周期明细',
   modelAvailability: '模型可用性',
   proxies: 'IP管理',
   securityAudit: '安全审计',
@@ -295,6 +296,7 @@ describe('AppSidebar admin nav grouping', () => {
     ])
     expect(sectionEntries(wrapper, 'upstream')).toEqual([
       LABELS.accounts,
+      LABELS.quotaWindows,
       LABELS.modelAvailability,
       LABELS.proxies
     ])
@@ -329,6 +331,16 @@ describe('AppSidebar admin nav grouping', () => {
     const link = wrapper.find('a[href="/admin/model-availability"]')
     expect(link.exists()).toBe(true)
     expect(link.text()).toBe(LABELS.modelAvailability)
+  })
+
+  it('links 周期明细 to /admin/quota-windows and highlights it with an account query', async () => {
+    const wrapper = await mountSidebar('/admin/quota-windows?account=7&window=7d')
+
+    const link = wrapper.find('a[href="/admin/quota-windows"]')
+    expect(link.exists()).toBe(true)
+    expect(link.text()).toBe(LABELS.quotaWindows)
+    expect(link.classes()).toContain('sidebar-link-active')
+    expect(wrapper.find('a[href="/admin/accounts"]').classes()).not.toContain('sidebar-link-active')
   })
 
   it('keeps 系统设置 at the bottom and outside every group', async () => {
@@ -431,6 +443,7 @@ describe('AppSidebar collapsed rail', () => {
     expect(sectionEntries(wrapper, 'security')).toEqual([LABELS.securityAudit, LABELS.auditLogs])
     expect(sectionEntries(wrapper, 'upstream')).toEqual([
       LABELS.accounts,
+      LABELS.quotaWindows,
       LABELS.modelAvailability,
       LABELS.proxies
     ])
@@ -549,6 +562,7 @@ describe('AppSidebar simple mode', () => {
       LABELS.groups,
       LABELS.channels,
       LABELS.modelAvailability,
+      LABELS.quotaWindows,
       LABELS.topology,
       LABELS.auditLogs
     ]) {
