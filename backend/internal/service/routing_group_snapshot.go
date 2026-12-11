@@ -187,7 +187,7 @@ func newRoutingGroupIndex(d *RoutingDiagnosis, platform string) routingGroupInde
 	for _, c := range d.allCandidates() {
 		idx.candidates[c.AccountID] = c
 	}
-	for _, a := range d.Attempts {
+	for _, a := range d.allAttempts() {
 		idx.attempts[a.AccountID] = append(idx.attempts[a.AccountID], a.Attempt)
 		idx.served[a.AccountID] = a.Next == ""
 	}

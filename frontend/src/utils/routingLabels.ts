@@ -154,7 +154,8 @@ export function candidatesSummaryLabel(t: Translate, diag: RoutingDiagnosis | nu
   if (total === 0) return t('admin.routing.candidatesNone')
   const attempts = diagnosisAttempts(diag)
   if (attempts.length > 0) {
-    const tried = new Set(attempts.map((a) => a.account_id)).size
+    // attempts 只保留末尾 N 条；后端 summary.tried 按完整记录统计，优先用它
+    const tried = diag.summary?.tried ?? new Set(attempts.map((a) => a.account_id)).size
     return t('admin.routing.candidatesTried', { total, tried })
   }
   const usable = candidates.filter((c) => !c.reason).length

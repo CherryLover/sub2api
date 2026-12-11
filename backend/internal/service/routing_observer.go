@@ -170,6 +170,10 @@ type RoutingDiagnosis struct {
 	// traced holds every candidate the trace recorded (Candidates is capped
 	// for storage); the group snapshot reads it. Never persisted.
 	traced []RoutingCandidate
+	// recorded holds every attempt the trace recorded (Attempts is only its
+	// last RoutingDiagnosisMaxAttempts for storage); tried counts and the
+	// group snapshot read it. Never persisted.
+	recorded []RoutingAttempt
 	// selection marks the last selection call (time + matched platform); the
 	// group snapshot evaluates member state as of it. Never persisted.
 	selection routingSelectionMark
@@ -184,9 +188,19 @@ func (d *RoutingDiagnosis) allCandidates() []RoutingCandidate {
 	return d.Candidates
 }
 
+// allAttempts returns every recorded attempt; Attempts when the diagnosis
+// was not built by a trace (decoded rows, tests).
+func (d *RoutingDiagnosis) allAttempts() []RoutingAttempt {
+	if d.recorded != nil {
+		return d.recorded
+	}
+	return d.Attempts
+}
+
 // EstimatedBytes approximates the in-memory / JSON size of d for ops queue
-// byte accounting without marshalling it. Counts every traced candidate:
-// Candidates is only a capped view of the same backing array.
+// byte accounting without marshalling it. Counts every traced candidate and
+// recorded attempt: Candidates / Attempts are capped views of the same
+// backing arrays.
 func (d *RoutingDiagnosis) EstimatedBytes() int {
 	if d == nil {
 		return 0
@@ -195,7 +209,7 @@ func (d *RoutingDiagnosis) EstimatedBytes() int {
 	for _, c := range d.allCandidates() {
 		size += 192 + len(c.AccountName) + len(c.Reason)
 	}
-	for _, a := range d.Attempts {
+	for _, a := range d.allAttempts() {
 		size += 128 + len(a.AccountName) + len(a.UpstreamMessage) + len(a.CooldownModel)
 		for k, v := range a.UpstreamHeaders {
 			size += 8 + len(k) + len(v)
