@@ -65,7 +65,13 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	// OpenAI /responses/compact is not a native xAI endpoint. Convert it into a
 	// normal Grok Responses turn that asks for a structured summary, then map the
 	// reply back to an OpenAI compaction item on the way out.
-	if isOpenAIResponsesCompactPath(c) {
+	// Codex remote compaction v2 (stream + compaction_trigger) reuses the same
+	// conversion; the unary reply is re-streamed as v2 SSE by the compact bridge.
+	grokCompactionV2 := isGrokRemoteCompactionV2Request(body, reqStream)
+	if grokCompactionV2 {
+		defer beginGrokRemoteCompactionV2(c)()
+	}
+	if isGrokCompactTurn(c) {
 		patchedBody, err = buildGrokCompactRequestBody(patchedBody)
 		if err != nil {
 			return nil, err
@@ -151,7 +157,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
-		upstreamMsg := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody))
+		upstreamMsg := sanitizeUpstreamErrorMessage(grokUpstreamErrorMessage(respBody))
 		if upstreamMsg == "" {
 			upstreamMsg = fmt.Sprintf("xAI upstream returned status %d", resp.StatusCode)
 		}
@@ -170,6 +176,10 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			Message:            upstreamMsg,
 		})
 		errCtx := withGrokTeamRateLimitModel(ctx, upstreamModel)
+		// 请求本身非法（schema/反序列化 400/422）：不重试、不换号、不冷却，原因交还客户端。
+		if isGrokRequestRejection(account, resp.StatusCode, respBody) {
+			return nil, s.newGrokRequestRejection(errCtx, c, account, resp, respBody)
+		}
 		s.handleGrokAccountUpstreamError(errCtx, account, resp.StatusCode, resp.Header, respBody)
 		// Quota/rate-limit responses stamp the team+model overlay. Capacity is
 		// request pressure and must not hide sibling accounts.
@@ -202,7 +212,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	searchCount := 0
 	imageCount := 0
 	var imageOutputSizes []string
-	if reqStream {
+	if reqStream && !grokCompactionV2 {
 		maxLineSize := defaultMaxLineSize
 		if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 			maxLineSize = s.cfg.Gateway.MaxLineSize
@@ -495,6 +505,10 @@ func patchGrokResponsesBodyBase(body []byte, upstreamModel string) ([]byte, erro
 		}
 	}
 	out, err = sanitizeGrokResponsesUnsupportedFields(out)
+	if err != nil {
+		return nil, err
+	}
+	out, err = stripGrokCompactionTriggerItems(out)
 	if err != nil {
 		return nil, err
 	}
