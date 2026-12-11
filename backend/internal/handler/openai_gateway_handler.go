@@ -3106,6 +3106,13 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		}
 	}
 
+	// 上游判定请求本身非法：回真实状态码与原因（ops 状态已由 service 记录）。
+	if failoverErr.IsUpstreamRequestRejected() {
+		h.handleStreamingAwareErrorWithCode(c, failoverErr.ClientStatusCode, "invalid_request_error",
+			failoverErr.UpstreamRequestRejectionCode(), failoverErr.ClientMessage, streamStarted, false)
+		return
+	}
+
 	// 记录原始上游状态码，以便 ops 错误日志捕获真实的上游错误
 	upstreamMsg := service.ExtractUpstreamErrorMessage(responseBody)
 	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
