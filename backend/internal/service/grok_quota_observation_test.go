@@ -3,12 +3,14 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
 )
@@ -88,7 +90,7 @@ func TestBuildGrokQuotaObservation_FromHeaders(t *testing.T) {
 	require.Equal(t, int64(8291), *obs.RequestsRemaining)
 	require.Equal(t, int64(53000000), *obs.TokensLimit)
 	require.Equal(t, int64(52468419), *obs.TokensRemaining)
-	require.Nil(t, obs.RequestTokens)
+	require.Empty(t, obs.RequestID, "request_id 由钩子填充，纯构建不臆造")
 	require.Equal(t, "supergrok_heavy", obs.Plan, "falls back to the plan stored on the account")
 	require.Equal(t, "rate limited", obs.Message)
 	require.Equal(t, GrokQuotaObservationSourceError, obs.Source)
@@ -132,4 +134,45 @@ func TestBuildGrokQuotaObservation_RejectsMissingAccount(t *testing.T) {
 	require.False(t, ok)
 	_, ok = buildGrokQuotaObservation(grokQuotaObservationInput{Account: &Account{}}, time.Now())
 	require.False(t, ok)
+}
+
+// -----------------------------------------------------------------------------
+// request_id：与 usage_logs.request_id 同口径
+// -----------------------------------------------------------------------------
+
+func TestGrokObservationRequestID_MatchesUsageLogKey(t *testing.T) {
+	upstream := http.Header{"X-Request-Id": {"xai-req-1"}}
+	clientCtx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "cli-9")
+	localCtx := context.WithValue(context.Background(), ctxkey.RequestID, "loc-7")
+
+	require.Equal(t, "client:cli-9", grokObservationRequestID(clientCtx, upstream))
+	require.Equal(t, "local:loc-7", grokObservationRequestID(localCtx, upstream))
+	require.Equal(t, "xai-req-1", grokObservationRequestID(context.Background(), upstream))
+	require.Equal(t, "xai-alt", grokObservationRequestID(context.Background(), http.Header{"Xai-Request-Id": {"xai-alt"}}))
+	require.Empty(t, grokObservationRequestID(context.Background(), nil), "无任何 ID 时不生成随机值")
+	for _, ctx := range []context.Context{clientCtx, localCtx, context.Background()} {
+		require.Equal(t, resolveUsageBillingRequestID(ctx, "xai-req-1"), grokObservationRequestID(ctx, upstream))
+	}
+}
+
+func TestBuildGrokQuotaObservation_CarriesRequestID(t *testing.T) {
+	obs, ok := buildGrokQuotaObservation(grokQuotaObservationInput{
+		Account: &Account{ID: 4}, Source: GrokQuotaObservationSourceResponse,
+		StatusCode: http.StatusOK, RequestID: " client:abc ",
+	}, time.Now())
+	require.True(t, ok)
+	require.Equal(t, "client:abc", obs.RequestID)
+}
+
+func TestObserveGrokQuota_HookFillsRequestIDFromContext(t *testing.T) {
+	svc := &OpenAIGatewayService{grokQuotaObserver: NewGrokQuotaObserver(nil)}
+	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "cli-42")
+
+	svc.observeGrokQuota(ctx, grokQuotaObservationInput{
+		Account: &Account{ID: 8}, Source: GrokQuotaObservationSourceResponse, StatusCode: http.StatusOK,
+		Headers: http.Header{"X-Request-Id": {"xai-req-2"}},
+	})
+
+	obs := <-svc.grokQuotaObserver.queue
+	require.Equal(t, "client:cli-42", obs.RequestID)
 }

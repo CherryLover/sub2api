@@ -199,6 +199,15 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 }
 
 func resolveUsageBillingRequestID(ctx context.Context, upstreamRequestID string) string {
+	if requestID := resolveKnownUsageRequestID(ctx, upstreamRequestID); requestID != "" {
+		return requestID
+	}
+	return "generated:" + generateRequestID()
+}
+
+// resolveKnownUsageRequestID 按 usage_logs.request_id 的同一口径解析已知请求 ID；
+// 一个都没有时返回空串而不生成随机 ID，供只做关联、不做幂等键的调用方复用。
+func resolveKnownUsageRequestID(ctx context.Context, upstreamRequestID string) string {
 	// Forced durable money-event IDs must win over client/local context IDs so
 	// standalone web_search / async video cannot collapse under a reused client id.
 	if requestID := strings.TrimSpace(upstreamRequestID); requestID != "" {
@@ -214,10 +223,7 @@ func resolveUsageBillingRequestID(ctx context.Context, upstreamRequestID string)
 			return "local:" + strings.TrimSpace(requestID)
 		}
 	}
-	if requestID := strings.TrimSpace(upstreamRequestID); requestID != "" {
-		return requestID
-	}
-	return "generated:" + generateRequestID()
+	return strings.TrimSpace(upstreamRequestID)
 }
 
 func isForcedUsageBillingRequestID(requestID string) bool {

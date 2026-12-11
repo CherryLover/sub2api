@@ -24,8 +24,12 @@ const (
 	grokComposerImageBridgeMaxOutputTokens = 512
 	grokCLIVersion                         = xai.CLIClientVersion
 	grokDefaultResponsesModel              = "grok-4.5"
-	// grokRateLimitFallbackCooldown 是上游没给等待时间时的默认模型冷却（产品规则：5s）。
-	grokRateLimitFallbackCooldown = defaultRateLimit429CooldownSeconds * time.Second
+	// grokRateLimitWindow 是 xAI 的固定 60 秒滑动限额窗口（RPM / TPM）。上游只下发
+	// limit/remaining，不给 reset：remaining 归零时按整窗冷却，调度阈值也按它推算截止时间。
+	grokRateLimitWindow = 60 * time.Second
+	// grokRateLimit429FallbackCooldown 是 429 却没有任何可用限额头时的保守冷却；
+	// 刻意短于整窗，避免把只是瞬时拥塞的模型冷却太久（0.1.228 教训）。
+	grokRateLimit429FallbackCooldown = 20 * time.Second
 )
 
 func (s *OpenAIGatewayService) forwardGrokResponses(
@@ -1592,7 +1596,7 @@ func (s *OpenAIGatewayService) updateGrokUsageFromResponse(ctx context.Context, 
 		return
 	}
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
-	s.observeGrokQuota(grokQuotaObservationInput{
+	s.observeGrokQuota(ctx, grokQuotaObservationInput{
 		Account: account, Model: grokRequestedModelFromCtx(ctx), Source: GrokQuotaObservationSourceResponse,
 		StatusCode: statusCode, Headers: headers, Snapshot: snapshot,
 	})
@@ -1646,11 +1650,7 @@ func grokRateLimitReset(snapshot *xai.QuotaSnapshot, now time.Time) (time.Time, 
 	retryAfterExpired := false
 	var resetAt time.Time
 	if snapshot.RetryAfterSeconds != nil && *snapshot.RetryAfterSeconds > 0 {
-		observedAt := now
-		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(snapshot.UpdatedAt)); err == nil {
-			observedAt = parsed
-		}
-		retryAfterResetAt := observedAt.Add(time.Duration(*snapshot.RetryAfterSeconds) * time.Second)
+		retryAfterResetAt := grokSnapshotObservedAt(snapshot, now).Add(time.Duration(*snapshot.RetryAfterSeconds) * time.Second)
 		if retryAfterResetAt.After(now) {
 			resetAt = retryAfterResetAt
 			source = RetryAfterSourceHeaderRetryAfter
@@ -1685,15 +1685,41 @@ func grokRateLimitReset(snapshot *xai.QuotaSnapshot, now time.Time) (time.Time, 
 	if retryAfterExpired {
 		return time.Time{}, "", false
 	}
-	if exhausted || snapshot.StatusCode == http.StatusTooManyRequests {
-		return now.Add(grokRateLimitFallbackCooldown), RetryAfterSourceDefault, true
+	return grokRateLimitFallbackReset(snapshot, exhausted, now)
+}
+
+// grokRateLimitFallbackReset 是上游没给任何截止时间时的兜底：
+//
+//	remaining-requests / remaining-tokens ≤ 0 → 观测时刻 + 60s（整个滑动窗口）
+//	只有 429、没有可用限额头               → now + 20s
+//	其余                                   → 不限流
+func grokRateLimitFallbackReset(snapshot *xai.QuotaSnapshot, exhausted bool, now time.Time) (time.Time, string, bool) {
+	if exhausted {
+		if resetAt := grokSnapshotObservedAt(snapshot, now).Add(grokRateLimitWindow); resetAt.After(now) {
+			return resetAt, RetryAfterSourceDefault, true
+		}
+	}
+	if snapshot.StatusCode == http.StatusTooManyRequests {
+		return now.Add(grokRateLimit429FallbackCooldown), RetryAfterSourceDefault, true
 	}
 	return time.Time{}, "", false
 }
 
+// grokSnapshotObservedAt 返回快照的观测时刻（UpdatedAt），缺失或无法解析时退回 now。
+// 以观测时刻为基准，持久化的旧快照被再次读取时不会凭空开启一轮新冷却。
+func grokSnapshotObservedAt(snapshot *xai.QuotaSnapshot, now time.Time) time.Time {
+	if snapshot == nil {
+		return now
+	}
+	if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(snapshot.UpdatedAt)); err == nil {
+		return parsed
+	}
+	return now
+}
+
 func normalizeGrokRateLimitResetAt(resetAt, now time.Time) time.Time {
 	if !resetAt.After(now) {
-		resetAt = now.Add(grokRateLimitFallbackCooldown)
+		resetAt = now.Add(grokRateLimit429FallbackCooldown)
 	}
 	return resetAt
 }
@@ -1755,23 +1781,27 @@ func buildGrokSchedulerExtraUpdates(snapshot *xai.QuotaSnapshot) map[string]any 
 	if !ok {
 		return nil
 	}
+	now := time.Now()
 	updates := map[string]any{
 		"grok_sched_utilization":      util,
-		"grok_sched_usage_updated_at": time.Now().UTC().Format(time.RFC3339),
+		"grok_sched_usage_updated_at": now.UTC().Format(time.RFC3339),
 	}
-	if reset != nil {
-		// 防御：调度阈值暂停时长由 grok_sched_reset_at 决定。若上游返回脏的
-		// reset 头（例如把相对毫秒 "6000" 误当相对秒解析出 ~33h 的未来时刻），
-		// 不设上限会把耗尽账号长时间锁死。xAI 配额窗口不会超过一天，因此对
-		// 未来时刻做 grokMaxSchedulingResetHorizon 钳制；过去/无效值直接不写。
-		now := time.Now()
-		if reset.After(now) {
-			capped := *reset
-			if horizon := now.Add(grokMaxSchedulingResetHorizon); capped.After(horizon) {
-				capped = horizon
-			}
-			updates["grok_sched_reset_at"] = capped.UTC().Format(time.RFC3339)
+	if reset == nil {
+		// xAI 不下发 reset 头。缺了截止时间，阈值评估器会直接放弃停调（阈值形同虚设），
+		// 所以按 60s 滑动窗口推算：观测时刻 + 60s。
+		fallback := grokSnapshotObservedAt(snapshot, now).Add(grokRateLimitWindow)
+		reset = &fallback
+	}
+	// 防御：调度阈值暂停时长由 grok_sched_reset_at 决定。若上游返回脏的
+	// reset 头（例如把相对毫秒 "6000" 误当相对秒解析出 ~33h 的未来时刻），
+	// 不设上限会把耗尽账号长时间锁死。xAI 配额窗口不会超过一天，因此对
+	// 未来时刻做 grokMaxSchedulingResetHorizon 钳制；过去/无效值直接不写。
+	if reset.After(now) {
+		capped := *reset
+		if horizon := now.Add(grokMaxSchedulingResetHorizon); capped.After(horizon) {
+			capped = horizon
 		}
+		updates["grok_sched_reset_at"] = capped.UTC().Format(time.RFC3339)
 	}
 	return updates
 }
@@ -1865,7 +1895,7 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 		return
 	}
 	// 每个上游错误都入观测流水（含内容审核拒绝与无额度头的错误），先于任何早退分支。
-	s.observeGrokQuota(grokQuotaObservationInput{
+	s.observeGrokQuota(ctx, grokQuotaObservationInput{
 		Account: account, Model: grokRequestedModelFromCtx(ctx), Source: GrokQuotaObservationSourceError,
 		StatusCode: statusCode, Headers: headers, Body: responseBody,
 	})

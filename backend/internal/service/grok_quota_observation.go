@@ -57,7 +57,7 @@ type GrokQuotaObservation struct {
 	TokensLimit       *int64            `json:"tokens_limit"`
 	TokensRemaining   *int64            `json:"tokens_remaining"`
 	Plan              string            `json:"plan,omitempty"`
-	RequestTokens     *int64            `json:"request_tokens"` // 本次请求消耗的 token；响应头到达时尚未可知，预留
+	RequestID         string            `json:"request_id,omitempty"` // 与 usage_logs.request_id 同口径，用于关联本次请求的实际消耗
 	Headers           map[string]string `json:"headers"`
 	Message           string            `json:"message,omitempty"`
 	Source            string            `json:"source"`
@@ -88,6 +88,7 @@ type grokQuotaObservationInput struct {
 	Headers    http.Header
 	Snapshot   *xai.QuotaSnapshot // 已解析的快照；nil 时从 Headers 现场解析
 	Body       []byte             // 仅错误响应携带，用于截取简短错误信息
+	RequestID  string             // 由钩子按 usage_logs 口径填充（grokObservationRequestID）
 }
 
 // buildGrokQuotaObservation 把原材料压平成一行观测；不可观测（无账号）时返回 false。
@@ -108,9 +109,18 @@ func buildGrokQuotaObservation(in grokQuotaObservationInput, now time.Time) (Gro
 		Headers:    extractGrokObservationHeaders(in.Headers),
 		Message:    extractGrokObservationMessage(in.Body),
 		Source:     in.Source,
+		RequestID:  strings.TrimSpace(in.RequestID),
 	}
 	applyGrokObservationWindows(&obs, snapshot)
 	return obs, true
+}
+
+// grokObservationRequestID 取与 usage_logs.request_id 同口径的请求 ID
+// （client:<客户端ID> / local:<本地ID>，都没有时退回上游 x-request-id），观测行可直接 JOIN usage_logs。
+// 注意：WS 模式的 usage_logs 记的是上游 response id，响应头阶段无从得知，这类行关联不上。
+func grokObservationRequestID(ctx context.Context, headers http.Header) string {
+	upstream := firstNonEmpty(headers.Get("x-request-id"), headers.Get("xai-request-id"))
+	return resolveKnownUsageRequestID(ctx, upstream)
 }
 
 func applyGrokObservationWindows(obs *GrokQuotaObservation, snapshot *xai.QuotaSnapshot) {
