@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 import { useRoute } from 'vue-router'
 
@@ -34,6 +34,9 @@ vi.mock('vue-router', async () => {
 })
 
 type RouteTarget = { name: string; query: Record<string, string> }
+
+// 假路由是模块级共享的响应式对象：上一条用例的实例若不卸载，会继续响应 query 变化并发起导航
+enableAutoUnmount(afterEach)
 const route = useRoute() as unknown as { query: Record<string, string> }
 
 vi.mock('vue-i18n', async () => {
