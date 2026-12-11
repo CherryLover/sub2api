@@ -50,12 +50,12 @@ func TestGrokQuotaObservationHandler_ListParsesFilter(t *testing.T) {
 	repo := &grokObservationHandlerRepoStub{rows: []service.GrokQuotaObservation{{ID: 1, AccountID: 5, Source: "error"}}}
 	router := setupGrokObservationRouter(repo)
 
-	rec := doGrokObservationRequest(router, "?account_id=5&model=grok-4.7&since=2026-12-01T00:00:00Z&until=1765324800&limit=20")
+	rec := doGrokObservationRequest(router, "?account_id=5&model=grok-4.7&since=2026-12-01T00:00:00Z&until=1796860800&limit=20")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, int64(5), repo.filter.AccountID)
 	require.Equal(t, "grok-4.7", repo.filter.Model)
 	require.Equal(t, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), repo.filter.Since.UTC())
-	require.Equal(t, int64(1765324800), repo.filter.Until.Unix())
+	require.Equal(t, int64(1796860800), repo.filter.Until.Unix())
 	require.Equal(t, 20, repo.filter.Limit)
 
 	var body struct {

@@ -71,21 +71,18 @@ func (r *grokQuotaObservationRepository) InsertGrokQuotaObservations(ctx context
 }
 
 func buildGrokQuotaObservationInsert(rows []service.GrokQuotaObservation) (string, []any, error) {
-	var sb strings.Builder
-	sb.WriteString("INSERT INTO grok_quota_observations (" + grokQuotaObservationInsertColumns + ") VALUES ")
+	values := make([]string, 0, len(rows))
 	args := make([]any, 0, len(rows)*grokQuotaObservationColumnCount)
-	for i, row := range rows {
+	for _, row := range rows {
 		rowArgs, err := grokQuotaObservationArgs(row)
 		if err != nil {
 			return "", nil, err
 		}
-		if i > 0 {
-			sb.WriteString(", ")
-		}
-		sb.WriteString(grokQuotaObservationPlaceholders(len(args)))
+		values = append(values, grokQuotaObservationPlaceholders(len(args)))
 		args = append(args, rowArgs...)
 	}
-	return sb.String(), args, nil
+	query := "INSERT INTO grok_quota_observations (" + grokQuotaObservationInsertColumns + ") VALUES " + strings.Join(values, ", ")
+	return query, args, nil
 }
 
 // grokQuotaObservationPlaceholders 生成一行的占位符，headers 列显式转 jsonb。
