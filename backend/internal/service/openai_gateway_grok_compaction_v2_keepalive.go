@@ -106,11 +106,25 @@ type grokCompactionV2CaptureWriter struct {
 	body   bytes.Buffer
 }
 
-func (w *grokCompactionV2CaptureWriter) Header() http.Header { return w.header }
-func (w *grokCompactionV2CaptureWriter) WriteHeaderNow() {}
-func (w *grokCompactionV2CaptureWriter) Flush() {}
-func (w *grokCompactionV2CaptureWriter) Size() int { return w.body.Len() }
-func (w *grokCompactionV2CaptureWriter) Written() bool { return w.status != 0 }
+func (w *grokCompactionV2CaptureWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *grokCompactionV2CaptureWriter) WriteHeaderNow() {
+	// 截留模式：状态码由 Write/WriteHeader 记录
+}
+
+func (w *grokCompactionV2CaptureWriter) Flush() {
+	// 截留模式：内存缓冲无需刷新
+}
+
+func (w *grokCompactionV2CaptureWriter) Size() int {
+	return w.body.Len()
+}
+
+func (w *grokCompactionV2CaptureWriter) Written() bool {
+	return w.status != 0
+}
 
 func (w *grokCompactionV2CaptureWriter) WriteHeader(code int) {
 	if w.status == 0 {
