@@ -135,7 +135,7 @@ describe('AccountCooldownNotice', () => {
 
     await notice.trigger('click')
     expect(routerPush).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'AdminAccountQuotaWindows', params: { id: '1' } })
+      expect.objectContaining({ name: 'AdminQuotaWindows', query: expect.objectContaining({ account: '1' }) })
     )
     expect(rowClick).not.toHaveBeenCalled()
 
