@@ -3,7 +3,8 @@ export default {
   notice: {
     recovered: 'Recovered',
     remaining: '{time} left',
-    more: '+{n} more model(s)'
+    more: '+{n} more model(s)',
+    open: '{n} model(s) cooling down, view throttling details'
   },
   panel: {
     title: 'Throttling',
@@ -11,12 +12,22 @@ export default {
     count: '{count} model(s) · {active} cooling',
     empty: 'No model hit an upstream rate limit or overload in the last 24h.',
     loadFailed: 'Failed to load the account; throttling status unavailable.',
-    expand: 'Show {count}',
-    collapse: 'Collapse',
-    reason: 'Upstream error',
-    wait: 'Cooldown',
-    when: 'When',
-    state: 'State'
+    columns: {
+      model: 'Model',
+      statusCode: 'Status',
+      upstreamError: 'Upstream error',
+      suggested: 'Upstream suggested wait',
+      actual: 'Actual cooldown',
+      triggeredAt: 'Triggered at',
+      resetAt: 'Recovers at',
+      state: 'State'
+    },
+    noSuggestion: 'Not provided',
+    notApplied: '{n}s (not applied)',
+    defaultCooldown: 'Default cooldown',
+    defaultSeconds: 'Default {n}s',
+    cooling: 'Cooling · {time} left',
+    recovered: 'Recovered'
   },
   // Cooldown wording (utils/cooldownText.ts): upstream error · upstream suggestion · applied cooldown
   text: {
