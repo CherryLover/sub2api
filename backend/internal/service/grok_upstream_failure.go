@@ -65,7 +65,7 @@ var (
 //  3. empty model output → short cool + optional model soft-block marker, failover
 //  4. model capacity → short cool, failover
 //  5. bare rate-limit / 429 without free-usage language → cool, failover
-//  6. bare 5xx → brief cool, failover
+//  6. bare 5xx → (account, model) escalating cool, failover
 //  7. validation / client errors without quota language → no cool
 //
 // Content-policy 403s must be filtered by the caller before invoking this.
@@ -168,11 +168,13 @@ func classifyGrokUpstreamFailure(statusCode int, responseBody []byte, requestedM
 		}
 	}
 
-	// Upstream 5xx — brief cool. Empty-output synthetic 502 already handled above.
+	// Upstream 5xx — (账号, 模型) 递增冷却的起步值；实际时长由
+	// grokServerErrorBackoff 按连续失败次数决定。Empty-output synthetic 502 already handled above.
 	if statusCode >= 500 && statusCode <= 599 {
 		return GrokUpstreamFailureDecision{
 			Class:          GrokFailureServer,
-			Cooldown:       2 * time.Minute,
+			Model:          model,
+			Cooldown:       grokServerErrorBackoff.Base,
 			ShouldCooldown: true,
 			ShouldFailover: true,
 			Reason:         firstNonEmpty(text, "server error"),
@@ -600,7 +602,9 @@ func (s *OpenAIGatewayService) applyGrokUpstreamFailureDecision(
 		// the handler only invokes this for non-RateLimit classes.
 		return false
 	case GrokFailureServer:
-		reason = "grok upstream temporary error"
+		// 普通 5xx 不在这里落账号状态：返回 false 交给调用方的 >=500 分支，
+		// 由 coolGrokModelAfterServerError 做 (账号, 模型) 递增冷却（需要状态码与响应头）。
+		return false
 	case GrokFailureCompatibility:
 		// Deliberately no account mutation. The caller uses ShouldFailover to
 		// retry another account; cooling a pool for a request-shape mismatch

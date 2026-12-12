@@ -995,6 +995,10 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	if resp == nil {
 		return
 	}
+	if resp.StatusCode < http.StatusBadRequest {
+		// 探测成功：清零该 (账号, 模型) 的 5xx 连续失败计数。
+		resetGrokModelFailureStreak(account.ID, account.modelCooldownScope(ctx, grokRequestedModelFromCtx(ctx)))
+	}
 	now := time.Now()
 	// Error bodies carry Grok's free-usage, billing, and content-policy
 	// classifications when quota headers are absent. Read only non-success
@@ -1059,7 +1063,14 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	case http.StatusForbidden:
 		cooldown, reason = 30*time.Minute, "grok entitlement or subscription tier denied"
 	default:
+		if resp.StatusCode >= 500 && isGrokPlainServerError(decision) {
+			// 与网关一致：普通 5xx 只做 (账号, 模型) 递增冷却，不整号停调。
+			t := UpstreamThrottle{StatusCode: resp.StatusCode, Headers: resp.Header, Body: responseBody}
+			grokServerErrorBackoff.Apply(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), t)
+			return
+		}
 		if resp.StatusCode >= 500 {
+			// 空输出 / 容量等其它 5xx 类别不在本次范围，保持原 2 分钟整号冷却。
 			cooldown, reason = 2*time.Minute, "grok upstream temporary error"
 		}
 	}
