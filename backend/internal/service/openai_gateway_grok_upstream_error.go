@@ -103,9 +103,30 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 		// Free-usage 429 was already cooled above via body classification.
 	default:
 		if statusCode >= 500 {
-			s.tempUnscheduleGrok(ctx, account, 2*time.Minute, "grok upstream temporary error")
+			s.coolGrokModelAfterServerError(ctx, account, statusCode, headers, responseBody)
 		}
 	}
+}
+
+// coolGrokModelAfterServerError 普通 5xx（含 GrokFailureServer）只冷却 (账号, 模型)：
+// 5s 起步、连续失败翻倍、封顶 120s，成功清零（见 model_cooldown_backoff.go）。
+// 不整号停调：同账号其它模型照常可调度；换号由 failover 循环负责。
+func (s *OpenAIGatewayService) coolGrokModelAfterServerError(ctx context.Context, account *Account, statusCode int, headers http.Header, body []byte) {
+	t := UpstreamThrottle{StatusCode: statusCode, Headers: headers, Body: body}
+	if c, ok := grokServerErrorBackoff.Apply(ctx, s.accountRepo, account, grokRequestedModelFromCtx(ctx), t); ok {
+		slog.Info("grok_server_error_model_cooldown", "account_id", account.ID, "model", c.Scope, "status_code", statusCode, "cooldown_seconds", c.CooldownSeconds)
+	}
+}
+
+// isGrokPlainServerError 报告一次 5xx 是否属于"普通 5xx"（走递增模型冷却）：
+// 分类为 server_error，或仅带限流措辞的 5xx。空输出 / 容量 / 计费等另有处理。
+func isGrokPlainServerError(decision GrokUpstreamFailureDecision) bool {
+	return decision.Class == GrokFailureServer || decision.Class == GrokFailureRateLimit
+}
+
+// resetGrokModelFailureStreak 在 (账号, 模型) 成功一次后清零 5xx 连续失败计数。
+func resetGrokModelFailureStreak(accountID int64, model string) {
+	grokServerErrorBackoff.Reset(accountID, model)
 }
 
 // isGrokSpendingLimitError detects xAI billing exhaustion bodies (often 403, sometimes 402).

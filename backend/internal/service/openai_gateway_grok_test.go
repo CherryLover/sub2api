@@ -2857,13 +2857,6 @@ func TestHandleGrokAccountUpstreamErrorTempUnschedulesNonRateLimitStates(t *test
 			wantMinCooldown: 30*time.Minute - time.Second,
 			wantMaxCooldown: 30*time.Minute + time.Second,
 		},
-		{
-			name:            "upstream temporary error",
-			status:          http.StatusInternalServerError,
-			wantReason:      "grok upstream temporary error",
-			wantMinCooldown: 2*time.Minute - time.Second,
-			wantMaxCooldown: 2*time.Minute + time.Second,
-		},
 	}
 
 	for _, tt := range tests {
@@ -2924,19 +2917,20 @@ func TestHandleGrokAccountUpstreamError5xxRespectsPoolMode(t *testing.T) {
 		require.Empty(t, account.TempUnschedulableReason)
 	})
 
-	t.Run("non-pool mode keeps two minute cooldown", func(t *testing.T) {
+	t.Run("non-pool mode cools only the requested model", func(t *testing.T) {
 		account := &Account{ID: 612, Platform: PlatformGrok, Type: AccountTypeAPIKey}
 		repo := &grokQuotaAccountRepo{}
 		svc := &OpenAIGatewayService{accountRepo: repo}
+		t.Cleanup(func() { resetGrokModelFailureStreak(account.ID, "grok-4.5") })
 		before := time.Now()
 
-		svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusBadGateway, nil, nil)
+		svc.handleGrokAccountUpstreamError(grokModelTestCtx(), account, http.StatusBadGateway, nil, nil)
 
-		require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
-		require.Equal(t, 1, repo.tempUnschedCalls)
-		require.Equal(t, account.ID, repo.lastTempUnschedID)
-		require.Equal(t, "grok upstream temporary error", repo.lastTempUnschedReason)
-		require.WithinDuration(t, before.Add(2*time.Minute), repo.lastTempUnschedUntil, time.Second)
+		require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+		require.Zero(t, repo.tempUnschedCalls)
+		require.Equal(t, 1, repo.rateLimitedCalls)
+		require.Equal(t, account.ID, repo.lastRateLimitedID)
+		require.WithinDuration(t, before.Add(5*time.Second), repo.lastRateLimitResetAt, 2*time.Second)
 	})
 }
 
