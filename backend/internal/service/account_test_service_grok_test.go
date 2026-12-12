@@ -82,6 +82,35 @@ func TestObserveGrokTestResponseKeepsEntitlement403Cooldown(t *testing.T) {
 	require.Greater(t, repo.lastTempUnschedUntil, before.Add(29*time.Minute))
 }
 
+// 探测路径的空上游与网关一致：只做 (账号, 模型) 递增冷却（与 5xx 共用计数），不整号停调。
+func TestObserveGrokTestResponseEmptyUpstreamCoolsOnlyModel(t *testing.T) {
+	account := &Account{ID: 1904, Platform: PlatformGrok, Type: AccountTypeOAuth}
+	resetGrokModelFailureStreak(account.ID, "grok-4.5")
+	t.Cleanup(func() { resetGrokModelFailureStreak(account.ID, "grok-4.5") })
+	repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+		accountsByID: map[int64]*Account{account.ID: account},
+	}}
+	svc := &AccountTestService{accountRepo: repo}
+	ctx := withGrokTeamRateLimitModel(context.Background(), "grok-4.5")
+	probe := func(status int, body string) {
+		svc.observeGrokTestResponse(ctx, account, &http.Response{
+			StatusCode: status,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		})
+	}
+
+	before := time.Now()
+	probe(http.StatusBadGateway, `{"error":{"code":"empty_upstream","message":"empty model output"}}`)
+	require.Zero(t, repo.tempUnschedCalls, "空输出不再整号冷却 2 分钟")
+	require.Equal(t, 1, repo.rateLimitedCalls)
+	require.WithinDuration(t, before.Add(5*time.Second), repo.lastRateLimitResetAt, 2*time.Second)
+
+	probe(http.StatusInternalServerError, `{"error":"internal"}`)
+	require.Zero(t, repo.tempUnschedCalls)
+	require.Equal(t, 10, grokBackoffCooldownSeconds(t, account, "grok-4.5"), "与普通 5xx 共用计数")
+}
+
 func (r *grokAccountTestRateLimitRepo) SetModelRateLimit(_ context.Context, _ int64, _ string, resetAt time.Time, _ ...string) error {
 	r.rateLimitedCalls++
 	r.resetAt = resetAt

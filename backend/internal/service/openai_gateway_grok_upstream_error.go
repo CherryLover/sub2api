@@ -102,14 +102,16 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 		// updateGrokUsageSnapshot installs rate-limit state for non-pool accounts.
 		// Free-usage 429 was already cooled above via body classification.
 	default:
-		if statusCode >= 500 {
+		// 空上游按响应体识别、不看状态码（流式 error 事件可能被映射成非 5xx）。
+		if statusCode >= 500 || decision.Class == GrokFailureEmptyUpstream {
 			s.coolGrokModelAfterServerError(ctx, account, statusCode, headers, responseBody)
 		}
 	}
 }
 
-// coolGrokModelAfterServerError 普通 5xx（含 GrokFailureServer）只冷却 (账号, 模型)：
-// 5s 起步、连续失败翻倍、封顶 120s，成功清零（见 model_cooldown_backoff.go）。
+// coolGrokModelAfterServerError 普通 5xx（含 GrokFailureServer）与空上游（GrokFailureEmptyUpstream）
+// 只冷却 (账号, 模型)：共用一个连续失败计数，5s 起步、翻倍、封顶 120s，成功清零
+// （见 model_cooldown_backoff.go）。
 // 不整号停调：同账号其它模型照常可调度；换号由 failover 循环负责。
 func (s *OpenAIGatewayService) coolGrokModelAfterServerError(ctx context.Context, account *Account, statusCode int, headers http.Header, body []byte) {
 	t := UpstreamThrottle{StatusCode: statusCode, Headers: headers, Body: body}
@@ -118,13 +120,20 @@ func (s *OpenAIGatewayService) coolGrokModelAfterServerError(ctx context.Context
 	}
 }
 
-// isGrokPlainServerError 报告一次 5xx 是否属于"普通 5xx"（走递增模型冷却）：
-// 分类为 server_error，或仅带限流措辞的 5xx。空输出 / 容量 / 计费等另有处理。
-func isGrokPlainServerError(decision GrokUpstreamFailureDecision) bool {
-	return decision.Class == GrokFailureServer || decision.Class == GrokFailureRateLimit
+// usesGrokModelBackoff 报告一次失败是否走 (账号, 模型) 递增冷却：
+// 空上游（合成 502 / 空输出，不看状态码），或普通 5xx（server_error / 仅带限流措辞的 5xx）。
+// 容量 / 计费 / 免费额度等另有处理。
+func usesGrokModelBackoff(statusCode int, decision GrokUpstreamFailureDecision) bool {
+	switch decision.Class {
+	case GrokFailureEmptyUpstream:
+		return true
+	case GrokFailureServer, GrokFailureRateLimit:
+		return statusCode >= 500
+	}
+	return false
 }
 
-// resetGrokModelFailureStreak 在 (账号, 模型) 成功一次后清零 5xx 连续失败计数。
+// resetGrokModelFailureStreak 在 (账号, 模型) 成功一次后清零 5xx / 空上游共用的连续失败计数。
 func resetGrokModelFailureStreak(accountID int64, model string) {
 	grokServerErrorBackoff.Reset(accountID, model)
 }

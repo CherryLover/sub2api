@@ -12,7 +12,7 @@ import (
 // ============================================================================
 // 递增模型冷却：连续失败翻倍、一次成功清零
 // ----------------------------------------------------------------------------
-// 适用于"多半瞬时、偶尔持续"的上游故障（普通 5xx 等）：
+// 适用于"多半瞬时、偶尔持续"的上游故障（普通 5xx、空上游等）：
 //
 //	第 n 次连续失败  冷却 = Base·2^(n-1)，封顶 Max     （5s→10s→20s→40s→80s→120s）
 //	一次成功        该 (账号, 模型) 计数清零
@@ -36,7 +36,8 @@ type modelBackoffPolicy struct {
 	Streaks *modelFailureStreaks
 }
 
-// grokServerErrorBackoff：Grok 普通 5xx 的 (账号, 模型) 递增冷却。
+// grokServerErrorBackoff：Grok 普通 5xx 与空上游（合成 502 / 空输出）共用的 (账号, 模型) 递增冷却。
+// 两者同属"上游对该模型不健康"，交替出现时应持续升级而非各自从 5s 起步。
 var grokServerErrorBackoff = modelBackoffPolicy{
 	Base:    5 * time.Second,
 	Max:     120 * time.Second,
