@@ -995,15 +995,15 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	if resp == nil {
 		return
 	}
+	if resp.StatusCode < http.StatusBadRequest {
+		// 探测成功：清零该 (账号, 模型) 的 5xx 连续失败计数。
+		resetGrokModelFailureStreak(account.ID, account.modelCooldownScope(ctx, grokRequestedModelFromCtx(ctx)))
+	}
 	now := time.Now()
 	// Error bodies carry Grok's free-usage, billing, and content-policy
 	// classifications when quota headers are absent. Read only non-success
 	// responses here, then restore the body because the caller still needs it
 	// for the user-facing test result.
-	if resp.StatusCode < http.StatusBadRequest {
-		// 探测成功：清零该 (账号, 模型) 的 5xx 连续失败计数。
-		resetGrokModelFailureStreak(account.ID, account.modelCooldownScope(ctx, grokRequestedModelFromCtx(ctx)))
-	}
 	var responseBody []byte
 	if resp.StatusCode >= http.StatusBadRequest && resp.Body != nil {
 		responseBody, _ = io.ReadAll(resp.Body)
