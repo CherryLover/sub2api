@@ -2499,7 +2499,7 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(accountID int64, model string, success bool, firstTokenMs *int) {
 	if success {
 		s.clearOpenAIAccountModelTransientState(accountID, normalizeOpenAIAccountModelTransientModel(model))
-		// Grok 普通 5xx 的递增冷却：同一 (账号, 模型) 成功一次即清零。
+		// Grok 普通 5xx / 空上游的递增冷却：同一 (账号, 模型) 成功一次即清零。
 		resetGrokModelFailureStreak(accountID, model)
 	}
 	scheduler := s.getOpenAIAccountScheduler(context.Background())

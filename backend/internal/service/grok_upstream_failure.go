@@ -62,7 +62,7 @@ var (
 // Priority (body/code first, status second):
 //  1. free-usage exhausted → account cool, no model block, failover
 //  2. billing hard quota → longer cool, failover
-//  3. empty model output → short cool + optional model soft-block marker, failover
+//  3. empty model output → (账号, 模型) escalating cool (shared with 5xx), failover
 //  4. model capacity → short cool, failover
 //  5. bare rate-limit / 429 without free-usage language → cool, failover
 //  6. bare 5xx → (account, model) escalating cool, failover
@@ -130,11 +130,13 @@ func classifyGrokUpstreamFailure(statusCode int, responseBody []byte, requestedM
 	}
 
 	// Empty HTTP 200 / empty model output (often rewritten to synthetic 502).
+	// 空上游与普通 5xx 同属"上游对该模型不健康"：共用 grokServerErrorBackoff 的
+	// (账号, 模型) 递增冷却与连续失败计数，这里只给起步值。
 	if isGrokEmptyModelOutputText(low) || isGrokEmptyModelOutputCode(code) {
 		return GrokUpstreamFailureDecision{
 			Class:          GrokFailureEmptyUpstream,
 			Model:          model,
-			Cooldown:       4 * time.Minute,
+			Cooldown:       grokServerErrorBackoff.Base,
 			ShouldCooldown: true,
 			ShouldFailover: true,
 			BlockModel:     model != "",
@@ -587,8 +589,6 @@ func (s *OpenAIGatewayService) applyGrokUpstreamFailureDecision(
 		}
 		// Keep the historical 402/payment reason for ops UI + regression tests.
 		reason = "grok payment required"
-	case GrokFailureEmptyUpstream:
-		reason = "grok empty model output"
 	case GrokFailureModelCapacity:
 		// Capacity is scoped to the requested model. Never persist an account-wide
 		// unschedulable state for this transient class; the failover loop performs
@@ -601,8 +601,8 @@ func (s *OpenAIGatewayService) applyGrokUpstreamFailureDecision(
 		// phrasing still cools here via ShouldCooldown from the classifier, but
 		// the handler only invokes this for non-RateLimit classes.
 		return false
-	case GrokFailureServer:
-		// 普通 5xx 不在这里落账号状态：返回 false 交给调用方的 >=500 分支，
+	case GrokFailureServer, GrokFailureEmptyUpstream:
+		// 普通 5xx / 空上游不在这里落账号状态：返回 false 交给调用方的兜底分支，
 		// 由 coolGrokModelAfterServerError 做 (账号, 模型) 递增冷却（需要状态码与响应头）。
 		return false
 	case GrokFailureCompatibility:

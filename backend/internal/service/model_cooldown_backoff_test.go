@@ -139,3 +139,89 @@ func TestGrokServerErrorWithoutModelSkipsAccountState(t *testing.T) {
 	require.Zero(t, repo.rateLimitedCalls)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
+
+// ── Grok 空上游 → 与普通 5xx 共用 (账号, 模型) 递增冷却 ──────────────────────
+
+var grokEmptyUpstreamBody = []byte(`{"error":{"code":"empty_upstream","message":"empty model output: no content/tool_calls"}}`)
+
+func TestGrokEmptyUpstreamFirstFailureCoolsModelFiveSeconds(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   []byte
+	}{
+		{"合成 502 JSON", http.StatusBadGateway, grokEmptyUpstreamBody},
+		{"合成 502 纯文本", http.StatusBadGateway, []byte(`empty model output: no content/tool_calls`)},
+		{"流式 error 事件映射成 400", http.StatusBadRequest, grokEmptyUpstreamBody},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo, account := newGrokBackoffTestService(int64(9201+i), "grok-4.5")
+			before := time.Now()
+
+			svc.handleGrokAccountUpstreamError(grokBackoffTestCtx("grok-4.5"), account, tc.status, nil, tc.body)
+
+			require.Zero(t, repo.tempUnschedCalls, "不再整号停调 4 分钟")
+			require.Nil(t, account.TempUnschedulableUntil)
+			require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+			require.Equal(t, 1, repo.rateLimitedCalls)
+			require.WithinDuration(t, before.Add(5*time.Second), repo.lastRateLimitResetAt, 2*time.Second)
+			require.Equal(t, 5, grokBackoffCooldownSeconds(t, account, "grok-4.5"))
+		})
+	}
+}
+
+func TestGrokEmptyUpstreamSharesStreakWithServerError(t *testing.T) {
+	svc, _, account := newGrokBackoffTestService(9210, "grok-4.5")
+	ctx := grokBackoffTestCtx("grok-4.5")
+
+	svc.handleGrokAccountUpstreamError(ctx, account, http.StatusInternalServerError, nil, nil)
+	require.Equal(t, 5, grokBackoffCooldownSeconds(t, account, "grok-4.5"))
+	svc.handleGrokAccountUpstreamError(ctx, account, http.StatusBadGateway, nil, grokEmptyUpstreamBody)
+	require.Equal(t, 10, grokBackoffCooldownSeconds(t, account, "grok-4.5"), "空上游接着 5xx 的计数升级")
+	svc.handleGrokAccountUpstreamError(ctx, account, http.StatusServiceUnavailable, nil, nil)
+	require.Equal(t, 20, grokBackoffCooldownSeconds(t, account, "grok-4.5"), "5xx 接着空上游的计数升级")
+}
+
+func TestGrokEmptyUpstreamSuccessResetsStreak(t *testing.T) {
+	svc, _, account := newGrokBackoffTestService(9211, "grok-4.5")
+	ctx := grokBackoffTestCtx("grok-4.5")
+	svc.handleGrokAccountUpstreamError(ctx, account, http.StatusBadGateway, nil, grokEmptyUpstreamBody)
+	svc.handleGrokAccountUpstreamError(ctx, account, http.StatusBadGateway, nil, grokEmptyUpstreamBody)
+	require.Equal(t, 10, grokBackoffCooldownSeconds(t, account, "grok-4.5"))
+
+	svc.ReportOpenAIAccountScheduleResult(account.ID, account.GetMappedModel("grok-4.5"), true, nil)
+	account.Extra = nil // 模拟上一条冷却已到期
+
+	svc.handleGrokAccountUpstreamError(ctx, account, http.StatusBadGateway, nil, grokEmptyUpstreamBody)
+	require.Equal(t, 5, grokBackoffCooldownSeconds(t, account, "grok-4.5"))
+}
+
+func TestGrokEmptyUpstreamModelsAreIndependent(t *testing.T) {
+	svc, _, account := newGrokBackoffTestService(9212, "grok-4.5", "grok-4.3")
+	for i := 0; i < 3; i++ {
+		svc.handleGrokAccountUpstreamError(grokBackoffTestCtx("grok-4.5"), account, http.StatusBadGateway, nil, grokEmptyUpstreamBody)
+	}
+	svc.handleGrokAccountUpstreamError(grokBackoffTestCtx("grok-4.3"), account, http.StatusBadGateway, nil, grokEmptyUpstreamBody)
+
+	require.Equal(t, 20, grokBackoffCooldownSeconds(t, account, "grok-4.5"))
+	require.Equal(t, 5, grokBackoffCooldownSeconds(t, account, "grok-4.3"))
+}
+
+func TestGrokEmptyUpstreamWithoutModelSkipsAccountState(t *testing.T) {
+	svc, repo, account := newGrokBackoffTestService(9213)
+
+	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusBadGateway, nil, grokEmptyUpstreamBody)
+
+	require.Zero(t, repo.tempUnschedCalls)
+	require.Zero(t, repo.rateLimitedCalls)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+}
+
+func TestGrokEmptyUpstreamStillFailsOver(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	require.True(t, svc.shouldFailoverGrokUpstreamError(http.StatusBadGateway, grokEmptyUpstreamBody))
+	require.True(t, svc.shouldFailoverGrokUpstreamError(http.StatusBadRequest, grokEmptyUpstreamBody))
+	account := &Account{ID: 9214, Platform: PlatformGrok, Type: AccountTypeOAuth}
+	require.False(t, grokRetryableOnSameAccount(account, http.StatusBadGateway, grokEmptyUpstreamBody), "不新增同账号重试")
+}
