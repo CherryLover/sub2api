@@ -109,16 +109,25 @@ func TestGrokServerErrorModelsAreIndependent(t *testing.T) {
 	require.Equal(t, 5, grokBackoffCooldownSeconds(t, account, "grok-4.3"))
 }
 
-func TestGrokServerErrorRecordsButIgnoresRetryAfter(t *testing.T) {
-	svc, _, account := newGrokBackoffTestService(9105, "grok-4.5")
+// Retry-After：递增冷却本身只记录不采用；但 Grok 额度快照路径早已把 Retry-After
+// 落成同一 (账号, 模型) 的冷却，单调守卫保留更长者——实际生效 = max(头部值, 递增值)。
+func TestGrokServerErrorRetryAfterKeepsLongerCooldown(t *testing.T) {
+	svc, repo, account := newGrokBackoffTestService(9105, "grok-4.5")
 	headers := http.Header{"Retry-After": []string{"300"}}
+	before := time.Now()
 
 	svc.handleGrokAccountUpstreamError(grokBackoffTestCtx("grok-4.5"), account, http.StatusServiceUnavailable, headers, nil)
 
-	entry := account.modelRateLimitEntry("grok-4.5")
-	require.Equal(t, 5, entry["cooldown_seconds"])
-	require.Equal(t, 300, entry["retry_after_seconds"])
-	require.Equal(t, false, entry["retry_after_applied"])
+	require.Zero(t, repo.tempUnschedCalls)
+	resetAt := account.modelRateLimitResetAt("grok-4.5")
+	require.NotNil(t, resetAt)
+	require.WithinDuration(t, before.Add(300*time.Second), *resetAt, 2*time.Second, "不被 5s 递增冷却缩短")
+
+	last, _ := account.Extra[modelThrottleLastKey].(map[string]any)
+	event, _ := last["grok-4.5"].(map[string]any)
+	require.NotNil(t, event, "节流事件照样记入 model_throttle_last")
+	require.Equal(t, 300, event["retry_after_seconds"])
+	require.Equal(t, false, event["retry_after_applied"])
 }
 
 func TestGrokServerErrorWithoutModelSkipsAccountState(t *testing.T) {
