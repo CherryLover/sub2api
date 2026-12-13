@@ -4,7 +4,8 @@
  * 刻意零运行时依赖（不引 i18n / format），入口方被各种测试 mock 环境加载时
  * 不会把页面计算层的依赖链一并拖进去。
  *
- *   /admin/quota-windows?account=<id>&window=5h|7d      ← 唯一真实页面
+ *   /admin/quota-windows?account=<id>&window=5h|7d      ← 唯一真实页面（按账号视图）
+ *   /admin/quota-windows?view=models&range=24h&platform= ← 同页「按模型汇总」视图
  *   /admin/accounts/:id/quota-windows?window=...        ← 旧链接，重定向到上面
  * ========================================================================== */
 
@@ -52,4 +53,20 @@ export function redirectLegacyQuotaWindowRoute(to: {
     name: QUOTA_WINDOW_ROUTE_NAME,
     query: { ...to.query, account: String(to.params.id) }
   }
+}
+
+/* ------------------------------- 视图切换 -------------------------------- */
+
+/** 页面两种视图：按账号（默认，?view 缺省）/ 按模型汇总（?view=models） */
+export type QuotaWindowView = 'accounts' | 'models'
+export const QUOTA_WINDOW_VIEWS: readonly QuotaWindowView[] = ['accounts', 'models']
+
+export function parseQuotaWindowView(raw: unknown): QuotaWindowView {
+  return (Array.isArray(raw) ? raw[0] : raw) === 'models' ? 'models' : 'accounts'
+}
+
+/** 切视图时丢掉另一视图的参数：按账号视图会自行选中第一个账号 */
+export function quotaWindowViewRoute(view: QuotaWindowView, query: Record<string, string> = {}): RouteLocationRaw {
+  const base = view === 'models' ? { view: 'models' } : {}
+  return { name: QUOTA_WINDOW_ROUTE_NAME, query: { ...base, ...query } }
 }

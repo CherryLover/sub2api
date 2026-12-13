@@ -1,4 +1,4 @@
-// admin.accounts.quotaWindowHistory.* —— 账号 5h / 7d 周期明细页（/admin/quota-windows?account=<id>）
+// admin.accounts.quotaWindowHistory.* —— 周期明细页（/admin/quota-windows）：按账号 ?account=<id> / 按模型汇总 ?view=models
 export default {
   title: 'Quota Windows',
   description:
@@ -79,5 +79,55 @@ export default {
     total: 'Total',
     cost: 'Cost',
     userCost: 'user'
+  },
+  views: {
+    label: 'View',
+    accounts: 'By account',
+    models: 'By model'
+  },
+  modelSummary: {
+    title: 'Upstream errors by model',
+    description: 'One row per model. Expand a row to see which accounts failed for that model (429 / 5xx etc.) and whether they are cooling down. Only upstream errors attributed to an account are counted; routing-stage "no available account" errors are counted separately.',
+    range: 'Time range',
+    range1h: '1 hour',
+    range6h: '6 hours',
+    range24h: '24 hours',
+    range7d: '7 days',
+    platform: 'Platform',
+    allPlatforms: 'All platforms',
+    loading: 'Aggregating upstream errors by model…',
+    loadError: 'Failed to load the model error summary',
+    truncated: 'Too much data: results were truncated to the noisiest combinations. Narrow the time range or filter by platform.',
+    empty: {
+      title: 'No upstream errors in this time range',
+      description: 'Try a longer time range or a different platform.'
+    },
+    count: '{count} models',
+    columns: {
+      model: 'Model',
+      total: 'Errors',
+      accounts: 'Accounts',
+      count429: '429',
+      count5xx: '5xx',
+      countOther: 'Other',
+      noAccount: 'No account',
+      lastAt: 'Last seen'
+    },
+    expand: 'Show account details',
+    collapse: 'Hide account details',
+    noAccountOnly: 'Only routing-stage "no available account" errors; none reached a specific account.',
+    noAccountHint: 'No schedulable account at routing time (not attributed to any account); excluded from the error total',
+    accounts: {
+      account: 'Account',
+      platform: 'Platform',
+      statusCodes: 'Status codes',
+      lastAt: 'Last seen',
+      lastError: 'Last error',
+      cooldown: 'Cooldown',
+      deleted: 'Deleted account #{id}',
+      viewAccount: 'Open quota windows of this account',
+      cooling: 'Cooling · {time} left',
+      notCooling: 'Not cooling'
+    }
   }
 }

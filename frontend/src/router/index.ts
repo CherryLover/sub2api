@@ -292,7 +292,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: QUOTA_WINDOWS_PATH,
     name: QUOTA_WINDOW_ROUTE_NAME,
-    component: () => import('@/features/quota-window-history/QuotaWindowHistoryView.vue'),
+    component: () => import('@/features/quota-window-history/QuotaWindowsPage.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: true,

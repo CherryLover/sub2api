@@ -229,6 +229,9 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		ops.GET("/upstream-error-requests/summary", h.Admin.Ops.GetUpstreamErrorRequestsSummary)
 		ops.GET("/upstream-error-requests/trend", h.Admin.Ops.GetUpstreamErrorRequestsTrend)
 
+		// 按模型汇总上游错误（周期明细「按模型汇总」视图）
+		ops.GET("/model-error-summary", h.Admin.Ops.GetModelErrorSummary)
+
 		// Upstream errors (independent upstream failures)
 		ops.GET("/upstream-errors", h.Admin.Ops.ListUpstreamErrors)
 		ops.GET("/upstream-errors/:id", h.Admin.Ops.GetUpstreamError)

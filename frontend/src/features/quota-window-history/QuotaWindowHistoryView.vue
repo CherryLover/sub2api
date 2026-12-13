@@ -1,6 +1,7 @@
 <template>
   <AppLayout>
     <div class="w-full min-w-0 space-y-5 pb-8">
+      <QuotaWindowViewSwitch current="accounts" />
       <QuotaWindowToolbar
         :accounts="accountOptions"
         :account-id="accountId"
@@ -91,6 +92,7 @@ import QuotaWindowCooldownPanel from './components/QuotaWindowCooldownPanel.vue'
 import QuotaWindowPeriodItem from './components/QuotaWindowPeriodItem.vue'
 import QuotaWindowToolbar from './components/QuotaWindowToolbar.vue'
 import QuotaWindowTrendChart from './components/QuotaWindowTrendChart.vue'
+import QuotaWindowViewSwitch from './components/QuotaWindowViewSwitch.vue'
 import {
   QUOTA_WINDOW_HISTORY_LIMIT,
   QUOTA_WINDOW_PROBE_LIMIT,
