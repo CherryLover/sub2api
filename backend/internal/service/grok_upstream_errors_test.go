@@ -312,10 +312,11 @@ func TestGrokPermissionDeniedContentRefusalDoesNotMutateOrFailover(t *testing.T)
 	require.False(t, svc.shouldFailoverGrokUpstreamError(http.StatusForbidden, body))
 }
 
-func TestHandleGrokAccountUpstreamErrorEntitlement403KeepsDefaultCooldown(t *testing.T) {
+func TestHandleGrokAccountUpstreamErrorEntitlement403WithoutModelStartsAtTwoMinutes(t *testing.T) {
 	repo := &grokQuotaAccountRepo{}
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	account := &Account{ID: 4716, Platform: PlatformGrok, Type: AccountTypeOAuth}
+	resetGrokModelFailureStreak(account.ID, "")
 	before := time.Now()
 
 	svc.handleGrokAccountUpstreamError(
@@ -325,8 +326,7 @@ func TestHandleGrokAccountUpstreamErrorEntitlement403KeepsDefaultCooldown(t *tes
 
 	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.Equal(t, "grok access or entitlement denied", repo.lastTempUnschedReason)
-	require.Greater(t, repo.lastTempUnschedUntil, before.Add(29*time.Minute))
-	require.Less(t, repo.lastTempUnschedUntil, before.Add(31*time.Minute))
+	require.WithinDuration(t, before.Add(2*time.Minute), repo.lastTempUnschedUntil, 2*time.Second)
 }
 
 func TestHandleGrokAccountUpstreamErrorDefaultCooldownsRespectPoolMode(t *testing.T) {

@@ -97,7 +97,7 @@ func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Contex
 			s.pauseGrokSpendingLimit(ctx, account)
 			return
 		}
-		s.tempUnscheduleGrok(ctx, account, 30*time.Minute, "grok access or entitlement denied")
+		s.coolGrokAfterForbidden(ctx, account, headers, responseBody)
 	case http.StatusTooManyRequests:
 		// updateGrokUsageSnapshot installs rate-limit state for non-pool accounts.
 		// Free-usage 429 was already cooled above via body classification.
@@ -120,6 +120,32 @@ func (s *OpenAIGatewayService) coolGrokModelAfterServerError(ctx context.Context
 	}
 }
 
+// grokForbiddenCooldownReason 是未分类 403 模型冷却在 model_rate_limits / 限流历史里的原因。
+const grokForbiddenCooldownReason = "upstream_403"
+
+// coolGrokAfterForbidden 兜底的未分类 403（非内容审核、非 spending limit、未命中管理员 403 规则）：
+// 拿得到模型时只冷却 (账号, 模型)，2m→5m→30m 封顶，成功清零（计数独立于 5xx）；
+// 拿不到模型时退回整号停调，时长走同一阶梯的账号维度计数——403 多半是账号问题，不能放过。
+// 换号由 failover 循环负责，这里不做同账号重试。
+func (s *OpenAIGatewayService) coolGrokAfterForbidden(ctx context.Context, account *Account, headers http.Header, body []byte) {
+	if applyGrokForbiddenModelBackoff(ctx, s.accountRepo, account, headers, body) {
+		return
+	}
+	wait := grokForbiddenBackoff.Next(account.ID, "", time.Now())
+	s.tempUnscheduleGrok(ctx, account, wait, "grok access or entitlement denied")
+}
+
+// applyGrokForbiddenModelBackoff 对未分类 403 落 (账号, 模型) 阶梯冷却；false = 拿不到模型、未落冷却。
+// 网关与后台测试探测共用，保证两条路径行为一致。
+func applyGrokForbiddenModelBackoff(ctx context.Context, repo AccountRepository, account *Account, headers http.Header, body []byte) bool {
+	t := UpstreamThrottle{StatusCode: http.StatusForbidden, Headers: headers, Body: body, Reason: grokForbiddenCooldownReason}
+	c, ok := grokForbiddenBackoff.Apply(ctx, repo, account, grokRequestedModelFromCtx(ctx), t)
+	if ok {
+		slog.Info("grok_forbidden_model_cooldown", "account_id", account.ID, "model", c.Scope, "cooldown_seconds", c.CooldownSeconds)
+	}
+	return ok
+}
+
 // usesGrokModelBackoff 报告一次失败是否走 (账号, 模型) 递增冷却：
 // 空上游（合成 502 / 空输出，不看状态码），或普通 5xx（server_error / 仅带限流措辞的 5xx）。
 // 容量 / 计费 / 免费额度等另有处理。
@@ -133,9 +159,13 @@ func usesGrokModelBackoff(statusCode int, decision GrokUpstreamFailureDecision) 
 	return false
 }
 
-// resetGrokModelFailureStreak 在 (账号, 模型) 成功一次后清零 5xx / 空上游共用的连续失败计数。
+// resetGrokModelFailureStreak 在 (账号, 模型) 成功一次后清零全部 Grok 递增计数：
+// 5xx / 空上游共用计数、该模型的 403 计数，以及无模型兜底用的账号维度 403 计数
+// （任一模型成功即说明账号本身可用）。
 func resetGrokModelFailureStreak(accountID int64, model string) {
 	grokServerErrorBackoff.Reset(accountID, model)
+	grokForbiddenBackoff.Reset(accountID, model)
+	grokForbiddenBackoff.Reset(accountID, "")
 }
 
 // isGrokSpendingLimitError detects xAI billing exhaustion bodies (often 403, sometimes 402).

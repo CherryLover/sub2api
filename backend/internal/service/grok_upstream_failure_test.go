@@ -276,10 +276,11 @@ func TestHandleGrokAccountUpstreamError_ContentPolicyStillNoMutation(t *testing.
 	require.Zero(t, repo.tempUnschedCalls)
 }
 
-func TestHandleGrokAccountUpstreamError_Entitlement403Unchanged(t *testing.T) {
+func TestHandleGrokAccountUpstreamError_Entitlement403WithoutModelUsesAccountLadder(t *testing.T) {
 	repo := &grokQuotaAccountRepo{}
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	account := &Account{ID: 9105, Platform: PlatformGrok, Type: AccountTypeOAuth}
+	resetGrokModelFailureStreak(account.ID, "")
 	before := time.Now()
 
 	svc.handleGrokAccountUpstreamError(
@@ -289,6 +290,5 @@ func TestHandleGrokAccountUpstreamError_Entitlement403Unchanged(t *testing.T) {
 
 	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.Equal(t, "grok access or entitlement denied", repo.lastTempUnschedReason)
-	require.Greater(t, repo.lastTempUnschedUntil, before.Add(29*time.Minute))
-	require.Less(t, repo.lastTempUnschedUntil, before.Add(31*time.Minute))
+	require.WithinDuration(t, before.Add(2*time.Minute), repo.lastTempUnschedUntil, 2*time.Second)
 }
