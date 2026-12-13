@@ -172,22 +172,8 @@ func (s *OpenAIGatewayService) describeGrokComposerImage(
 		if upstreamMsg == "" {
 			upstreamMsg = fmt.Sprintf("xAI image bridge upstream returned status %d", resp.StatusCode)
 		}
-		kind := "http_error"
-		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
-			kind = "failover"
-		}
-		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-			Platform:           account.Platform,
-			AccountID:          account.ID,
-			AccountName:        account.Name,
-			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
-			Headers:            CaptureUpstreamHeaders(resp.Header),
-			Kind:               kind,
-			Message:            upstreamMsg,
-			// 沿用已读取的 respBody；摘要的脱敏与截断由 appendOpsUpstreamError 统一完成。
-			UpstreamResponseBody: string(respBody),
-		})
+		failover := s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody)
+		appendOpsUpstreamError(c, grokUpstreamErrorEvent(account, resp, upstreamMsg, respBody, failover))
 		s.handleGrokAccountUpstreamError(withGrokTeamRateLimitModel(ctx, grokComposerImageBridgeVisionModel), account, resp.StatusCode, resp.Header, respBody)
 		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
 			retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, respBody)

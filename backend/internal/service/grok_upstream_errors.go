@@ -246,3 +246,25 @@ func (s *OpenAIGatewayService) applyGrokForbiddenPolicy(ctx context.Context, acc
 	}
 	return true
 }
+
+// grokUpstreamErrorEvent 构造 Grok 非 2xx 响应的运维上游错误事件。
+// Responses 直连、Chat 桥接、Composer 图像桥接三条路径共用：请求 ID 取
+// x-request-id 优先、xai-request-id 兜底；failover 决定 Kind；沿用已读取的
+// body，摘要的脱敏与截断由 appendOpsUpstreamError 统一完成。
+func grokUpstreamErrorEvent(account *Account, resp *http.Response, message string, body []byte, failover bool) OpsUpstreamErrorEvent {
+	kind := "http_error"
+	if failover {
+		kind = "failover"
+	}
+	return OpsUpstreamErrorEvent{
+		Platform:             account.Platform,
+		AccountID:            account.ID,
+		AccountName:          account.Name,
+		UpstreamStatusCode:   resp.StatusCode,
+		UpstreamRequestID:    firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id")),
+		Headers:              CaptureUpstreamHeaders(resp.Header),
+		Kind:                 kind,
+		Message:              message,
+		UpstreamResponseBody: string(body),
+	}
+}
