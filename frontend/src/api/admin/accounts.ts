@@ -402,6 +402,9 @@ export async function refreshCredentials(id: number): Promise<Account> {
  * - never overwrites the whole `extra` JSONB (merges incrementally instead),
  *   so persistent settings like `base_rpm`, `window_cost_limit`, `max_sessions`,
  *   `quota_*` and `privacy_mode` are preserved
+ * - merges `credentials` into the existing ones, so non-token settings like
+ *   `model_mapping`, `compact_model_mapping`, `account_scheduling_threshold`
+ *   and header overrides survive re-authorization
  * - clears the account error and invalidates the token cache server-side
  */
 export async function applyOAuthCredentials(
