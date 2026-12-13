@@ -23,7 +23,7 @@ func TestEscalatingCooldownDoublesAndCaps(t *testing.T) {
 }
 
 func TestModelFailureStreaksResetAndExpire(t *testing.T) {
-	s := newModelFailureStreaks()
+	s := newModelFailureStreaks(modelFailureStreakTTL)
 	now := time.Now()
 	require.Equal(t, 1, s.Fail(1, "grok-4.5", now))
 	require.Equal(t, 2, s.Fail(1, "GROK-4.5 ", now.Add(time.Second)))

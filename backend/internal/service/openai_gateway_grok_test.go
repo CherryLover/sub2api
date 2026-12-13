@@ -2844,11 +2844,12 @@ func TestHandleGrokAccountUpstreamErrorTempUnschedulesNonRateLimitStates(t *test
 			wantMaxCooldown: 10*time.Minute + time.Second,
 		},
 		{
+			// 无模型的未分类 403：整号停调，阶梯首档 2 分钟（原固定 30 分钟）。
 			name:            "forbidden entitlement",
 			status:          http.StatusForbidden,
 			wantReason:      "grok access or entitlement denied",
-			wantMinCooldown: 30*time.Minute - time.Second,
-			wantMaxCooldown: 30*time.Minute + time.Second,
+			wantMinCooldown: 2*time.Minute - time.Second,
+			wantMaxCooldown: 2*time.Minute + time.Second,
 		},
 		{
 			name:            "payment required",
@@ -2862,6 +2863,7 @@ func TestHandleGrokAccountUpstreamErrorTempUnschedulesNonRateLimitStates(t *test
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			account := &Account{ID: 61, Platform: PlatformGrok, Type: AccountTypeOAuth}
+			resetGrokModelFailureStreak(account.ID, "")
 			repo := &grokQuotaAccountRepo{}
 			svc := &OpenAIGatewayService{accountRepo: repo}
 			before := time.Now()

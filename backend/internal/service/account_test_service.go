@@ -1061,6 +1061,10 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	case http.StatusPaymentRequired:
 		cooldown, reason = 30*time.Minute, "grok payment required"
 	case http.StatusForbidden:
+		// 与网关一致：拿得到模型时未分类 403 只做 (账号, 模型) 2m→5m→30m 阶梯冷却，不整号停调。
+		if decision.Class != GrokFailureBilling && applyGrokForbiddenModelBackoff(ctx, s.accountRepo, account, resp.Header, responseBody) {
+			return
+		}
 		cooldown, reason = 30*time.Minute, "grok entitlement or subscription tier denied"
 	default:
 		if usesGrokModelBackoff(resp.StatusCode, decision) {
