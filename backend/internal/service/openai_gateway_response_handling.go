@@ -803,19 +803,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return resultWithUsage(), fmt.Errorf("stream usage incomplete after timeout")
 			}
 			logger.LegacyPrintf("service.openai_gateway", "Stream data interval timeout: account=%d model=%s interval=%s", account.ID, originalModel, streamInterval)
-			// 处理流超时，可能标记账户为临时不可调度或错误状态
-			if s.rateLimitService != nil {
-				s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
-			}
-			// Grok: short cool + account failover when no client-visible bytes
-			// were committed yet (pre-commit). After output started we keep the
-			// legacy stream_timeout path so partial SSE is not dual-written.
-			if account != nil && account.Platform == PlatformGrok {
-				s.tempUnscheduleGrok(ctx, account, grokStreamIdleCooldown, "grok stream idle timeout")
-				if !openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush {
-					_ = resp.Body.Close()
-					return resultWithUsage(), grokStreamIdleFailoverError(account, streamInterval)
-				}
+			// 账号状态：Grok 只冷却该模型；其它平台按系统设置可能临时停调或标错
+			s.handleOpenAIStreamIdleAccountState(ctx, account, originalModel, mappedModel, streamInterval)
+			// Grok: account failover when no client-visible bytes were committed
+			// yet (pre-commit). After output started we keep the legacy
+			// stream_timeout path so partial SSE is not dual-written.
+			if account != nil && account.Platform == PlatformGrok &&
+				!openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush {
+				_ = resp.Body.Close()
+				return resultWithUsage(), grokStreamIdleFailoverError(account, streamInterval)
 			}
 			sendErrorEvent("stream_timeout", "Upstream response stream timed out")
 			return resultWithUsage(), fmt.Errorf("stream data interval timeout")
