@@ -1403,6 +1403,8 @@ type ApplyOAuthCredentialsRequest struct {
 //   - Extra 走 UpdateAccountExtra(JSONB key 级合并)，**绝不**全量覆盖；
 //     避免 base_rpm / window_cost_limit / max_sessions / quota_* / privacy_mode
 //     等持久化配置在重新授权后丢失
+//   - Credentials 先经 MergeReauthCredentials 与已有凭据合并，保留 model_mapping 等
+//     非敏感配置；所有平台（OpenAI/Anthropic/Gemini/Antigravity/Grok）共用此路径
 //   - 内置 ClearError + InvalidateToken，避免前端额外两次调用，
 //     并修复旧路径未失效 token 缓存导致重新授权后立即 401 的隐性 bug
 //
@@ -1438,6 +1440,10 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 		return
 	}
 
+	// 前端只提交新 token：先与已有 credentials 合并，保留 model_mapping /
+	// compact_model_mapping / account_scheduling_threshold / 请求头覆写等用户配置，
+	// 授权身份键（chatgpt_account_id、auth_mode、project_id 等）则完全以新授权为准。
+	req.Credentials = service.MergeReauthCredentials(existing.Credentials, req.Credentials)
 	// Drop SSO/password residue; re-auth must leave only OAuth tokens on disk.
 	req.Credentials = service.SanitizeStoredCredentials(existing.Platform, req.Credentials)
 
