@@ -222,7 +222,8 @@ type OpsUpstreamErrorEvent struct {
 	// Helps debug 404/routing errors by showing which endpoint was targeted.
 	UpstreamURL string `json:"upstream_url,omitempty"`
 
-	// Best-effort upstream response capture (sanitized+trimmed).
+	// UpstreamResponseBody 是上游响应体摘要：调用方传入已读取的原始 body，
+	// appendOpsUpstreamError 统一做二进制拦截、脱敏并截断到 OpsUpstreamBodySnippetMaxBytes。
 	UpstreamResponseBody string `json:"upstream_response_body,omitempty"`
 
 	// Kind: http_error | request_error | retry_exhausted | failover
@@ -250,7 +251,7 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	}
 	ev.Platform = strings.TrimSpace(ev.Platform)
 	ev.UpstreamRequestID = strings.TrimSpace(ev.UpstreamRequestID)
-	ev.UpstreamResponseBody = strings.TrimSpace(ev.UpstreamResponseBody)
+	ev.UpstreamResponseBody = sanitizeOpsUpstreamResponseBody(ev.UpstreamResponseBody)
 	ev.Kind = strings.TrimSpace(ev.Kind)
 	ev.Stage = strings.TrimSpace(ev.Stage)
 	ev.Scope = strings.TrimSpace(ev.Scope)

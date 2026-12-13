@@ -179,6 +179,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			Headers:            CaptureUpstreamHeaders(resp.Header),
 			Kind:               kind,
 			Message:            upstreamMsg,
+			// 沿用已读取的 respBody；摘要的脱敏与截断由 appendOpsUpstreamError 统一完成。
+			UpstreamResponseBody: string(respBody),
 		})
 		errCtx := withGrokTeamRateLimitModel(ctx, upstreamModel)
 		// 请求本身非法（schema/反序列化 400/422）：不重试、不换号、不冷却，原因交还客户端。

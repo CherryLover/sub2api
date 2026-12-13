@@ -95,7 +95,7 @@ func (s *OpenAIGatewayService) newGrokRequestRejection(ctx context.Context, c *g
 	})
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
 	message := grokRequestRejectionMessage(body)
-	setOpsUpstreamError(c, resp.StatusCode, message, "")
+	setOpsUpstreamError(c, resp.StatusCode, message, sanitizeOpsUpstreamResponseBody(string(body)))
 	return &UpstreamFailoverError{
 		StatusCode:        resp.StatusCode,
 		ResponseBody:      body,

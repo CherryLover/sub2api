@@ -634,6 +634,8 @@ func (s *OpenAIGatewayService) forwardGrokChatCompletionsViaResponses(
 			Headers:            CaptureUpstreamHeaders(resp.Header),
 			Kind:               kind,
 			Message:            upstreamMsg,
+			// 沿用已读取的 respBody；摘要的脱敏与截断由 appendOpsUpstreamError 统一完成。
+			UpstreamResponseBody: string(respBody),
 		})
 		s.handleGrokAccountUpstreamError(withGrokTeamRateLimitModel(ctx, upstreamModel), account, resp.StatusCode, resp.Header, respBody)
 		if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
