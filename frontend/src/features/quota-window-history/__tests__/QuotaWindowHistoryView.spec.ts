@@ -268,6 +268,15 @@ describe('QuotaWindowHistoryView', () => {
     expect(wrapper.find('[data-test="empty-state"]').exists()).toBe(true)
   })
 
+  it('offers the by-model view through the view switch', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="view-accounts"]').attributes('aria-selected')).toBe('true')
+    await wrapper.find('[data-test="view-models"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ name: 'AdminQuotaWindows', query: { view: 'models' } })
+  })
+
   it('switches window and account through the URL', async () => {
     listAccounts.mockResolvedValue(accountPage([{ id: 8, name: 'codex-b' }]))
 

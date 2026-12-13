@@ -38,7 +38,8 @@ This directory contains the Vue Router configuration for the Sub2API frontend ap
 | `/admin/users`     | AdminUsersView     | User management                 |
 | `/admin/groups`    | AdminGroupsView    | Group management                |
 | `/admin/accounts`  | AdminAccountsView  | Account management              |
-| `/admin/quota-windows?account=<id>&window=5h\|7d` | QuotaWindowHistoryView | 5h / 7d quota window history (legacy `/admin/accounts/:id/quota-windows` redirects here) |
+| `/admin/quota-windows?account=<id>&window=5h\|7d` | QuotaWindowsPage → QuotaWindowHistoryView | 5h / 7d quota window history, "by account" view (legacy `/admin/accounts/:id/quota-windows` redirects here) |
+| `/admin/quota-windows?view=models&range=1h\|6h\|24h\|7d&platform=<p>` | QuotaWindowsPage → ModelErrorSummaryView | "By model" view: upstream errors (429 / 5xx / other) per model with per-account breakdown and live cooldown (`GET /admin/ops/model-error-summary`) |
 | `/admin/proxies`   | AdminProxiesView   | Proxy management                |
 | `/admin/redeem`    | AdminRedeemView    | Redeem code management          |
 

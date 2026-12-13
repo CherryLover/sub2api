@@ -24,7 +24,9 @@ export {
   isQuotaWindowHistorySupported,
   normalizeQuotaWindowType,
   parseQuotaWindowAccountId,
+  parseQuotaWindowView,
   quotaWindowRoute,
+  quotaWindowViewRoute,
   redirectLegacyQuotaWindowRoute
 } from './entry'
 

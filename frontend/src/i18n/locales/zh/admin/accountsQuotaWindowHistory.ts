@@ -1,4 +1,4 @@
-// admin.accounts.quotaWindowHistory.* —— 账号 5h / 7d 周期明细页（/admin/quota-windows?account=<id>）
+// admin.accounts.quotaWindowHistory.* —— 周期明细页（/admin/quota-windows）：按账号 ?account=<id> / 按模型汇总 ?view=models
 export default {
   title: '周期明细',
   description: '追踪该账号每一期上游 5 小时 / 7 天窗口的峰值利用率、请求数、Token 与按模型用量，跨期对比判断额度是否缩水。',
@@ -74,5 +74,55 @@ export default {
     total: '总 Token',
     cost: '费用',
     userCost: '用户'
+  },
+  views: {
+    label: '视图',
+    accounts: '按账号',
+    models: '按模型汇总'
+  },
+  modelSummary: {
+    title: '按模型汇总上游错误',
+    description: '一模型一行，展开可看到这个模型在哪些账号上出错（429 / 5xx 等）以及当前是否在冷却。只统计已落到账号的上游错误；调度阶段「无可用账号」单独计数。',
+    range: '时间范围',
+    range1h: '1 小时',
+    range6h: '6 小时',
+    range24h: '24 小时',
+    range7d: '7 天',
+    platform: '平台',
+    allPlatforms: '全部平台',
+    loading: '正在汇总各模型的上游错误…',
+    loadError: '模型错误汇总加载失败',
+    truncated: '数据量过大，结果已截断，仅显示错误最多的组合。可缩短时间范围或按平台筛选。',
+    empty: {
+      title: '该时间范围内没有上游错误',
+      description: '可以切换更长的时间范围，或换一个平台再看看。'
+    },
+    count: '共 {count} 个模型',
+    columns: {
+      model: '模型',
+      total: '错误总数',
+      accounts: '账号数',
+      count429: '429',
+      count5xx: '5xx',
+      countOther: '其他',
+      noAccount: '无可用账号',
+      lastAt: '最近发生'
+    },
+    expand: '展开账号明细',
+    collapse: '收起账号明细',
+    noAccountOnly: '只有调度阶段的「无可用账号」，没有落到具体账号的错误。',
+    noAccountHint: '调度时没有可用账号（未落到任何账号），不计入错误总数',
+    accounts: {
+      account: '账号',
+      platform: '平台',
+      statusCodes: '状态码',
+      lastAt: '最近时间',
+      lastError: '最近错误',
+      cooldown: '冷却状态',
+      deleted: '已删除账号 #{id}',
+      viewAccount: '查看该账号的周期明细',
+      cooling: '冷却中 · 剩 {time}',
+      notCooling: '未冷却'
+    }
   }
 }
