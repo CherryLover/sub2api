@@ -260,6 +260,23 @@ func ProvideCNProviderBalanceCheckService(
 	return svc
 }
 
+// ProvideOpenAIThresholdUsageRefresher 构造并启动"阈值排除账号"的用量快照刷新器。
+// 周期取自 gateway.openai_threshold_usage_refresh_minutes（默认 30）；<=0 不启动。
+func ProvideOpenAIThresholdUsageRefresher(
+	accountRepo AccountRepository,
+	rateLimitService *RateLimitService,
+	accountUsageService *AccountUsageService,
+	cfg *config.Config,
+) *OpenAIThresholdUsageRefresher {
+	minutes := 0
+	if cfg != nil {
+		minutes = cfg.Gateway.OpenAIThresholdUsageRefreshMinutes
+	}
+	svc := NewOpenAIThresholdUsageRefresher(accountRepo, rateLimitService, accountUsageService, time.Duration(minutes)*time.Minute)
+	svc.Start()
+	return svc
+}
+
 // ProvideGeminiTokenProvider creates GeminiTokenProvider with OAuthRefreshAPI injection
 func ProvideGeminiTokenProvider(
 	accountRepo AccountRepository,
@@ -851,6 +868,7 @@ var ProviderSet = wire.NewSet(
 	ProvideCNProviderQuotaService,
 	ProvideCNProviderBalanceService,
 	ProvideCNProviderBalanceCheckService,
+	ProvideOpenAIThresholdUsageRefresher,
 	ProvideClaudeTokenProvider,
 	NewAntigravityGatewayService,
 	ProvideRateLimitService,

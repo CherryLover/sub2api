@@ -100,8 +100,10 @@ func (s *OpenAIGatewayService) diagnoseAccountSchedulingAt(quotaCtx context.Cont
 	var (
 		modelBlocks map[int64][]openAIAccountModelTransientBlock
 		circuit     *openAIProxyStreamCircuit
+		thresholds  map[string]int
 	)
 	if s != nil {
+		thresholds = s.accountSchedulingThresholds(quotaCtx)
 		openAIIDs := make([]int64, 0, len(accounts))
 		for _, account := range accounts {
 			if isOpenAIAccount(account) {
@@ -148,6 +150,10 @@ func (s *OpenAIGatewayService) diagnoseAccountSchedulingAt(quotaCtx context.Cont
 				blocks = append(blocks, block)
 			}
 			blocks = appendGrokModelScopedBlocks(blocks, account, now)
+		}
+		// 调度阈值是快照驱动的跨平台闸门（gateway / openai 两条选号路径共用），不限 OpenAI。
+		if block, ok := diagnoseAccountSchedulingThreshold(account, thresholds, now); ok {
+			blocks = append(blocks, block)
 		}
 		out[account.ID] = AccountSchedulingDiagnosis{
 			Schedulable: !hasAccountWideSchedulingBlock(blocks),
@@ -243,6 +249,31 @@ func diagnoseAccountQuotaAutoPause(ctx context.Context, account *Account) (Accou
 		Threshold:   decision.threshold,
 		Utilization: decision.utilization,
 	}, true
+}
+
+// diagnoseAccountSchedulingThreshold mirrors the scheduler's live scheduling
+// threshold gate (ApplyAccountSchedulingThreshold). It replaces the former
+// threshold temp_unschedulable row, so admins still see "over threshold until X".
+// Threshold / Utilization are ratios (0..1), matching quota_auto_pause.
+func diagnoseAccountSchedulingThreshold(account *Account, thresholds map[string]int, now time.Time) (AccountSchedulingBlock, bool) {
+	decision := EvaluateAccountSchedulingThreshold(account, thresholds, now)
+	if !decision.ShouldPause {
+		return AccountSchedulingBlock{}, false
+	}
+	return AccountSchedulingBlock{
+		Source:      AccountSchedulingBlockQuotaAutoPause,
+		Until:       diagnosisTimePtr(*decision.Until),
+		Window:      decision.Window,
+		Threshold:   float64(decision.ThresholdPercent) / 100,
+		Utilization: decision.UsedPercent / 100,
+	}, true
+}
+
+func (s *OpenAIGatewayService) accountSchedulingThresholds(ctx context.Context) map[string]int {
+	if s == nil || s.settingService == nil {
+		return nil
+	}
+	return s.settingService.GetAccountSchedulingThresholds(ctx)
 }
 
 func diagnosisTimePtr(t time.Time) *time.Time {

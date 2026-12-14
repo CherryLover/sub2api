@@ -39,6 +39,17 @@ func TestSchedulerMetadataAccountKeepsOpenAISubscriptionIdentity(t *testing.T) {
 	require.Empty(t, metadata.GetCredential("access_token"))
 }
 
+// 调度阈值在选号时实时读快照：账号级阈值覆写必须随投影一起进缓存。
+func TestFilterSchedulerCredentialsKeepsAccountSchedulingThreshold(t *testing.T) {
+	filtered := filterSchedulerCredentials(map[string]any{
+		"account_scheduling_threshold": 95,
+		"access_token":                 "secret-access-token",
+	})
+
+	require.Equal(t, 95, filtered["account_scheduling_threshold"])
+	require.NotContains(t, filtered, "access_token")
+}
+
 // The scheduler receives a redacted JSON projection, not the forwarding
 // account. It must preserve the plan tier and model-limit scopes without tokens.
 func TestSchedulerMetadataAccountKeepsProArgonIsolation(t *testing.T) {

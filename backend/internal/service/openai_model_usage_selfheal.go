@@ -52,7 +52,8 @@ import (
 //     模型 → 池的映射在 model_rate_limit.go 的 openAIDedicatedQuotaPoolMeteredFeatures。
 //
 //  4. 【不新增定时任务】整条路径只挂在已有的用量刷新上（OpenAIQuotaService.QueryUsage
-//     与 AccountUsageService.getOpenAIUsage）。这个仓库刻意没有用量相关的 ticker。
+//     与 AccountUsageService.getOpenAIUsage）。这个仓库刻意没有用量相关的 ticker
+//     （唯一的窄例外是 OpenAIThresholdUsageRefresher：只探被调度阈值排除的账号）。
 
 const (
 	// openAIModelUsageUnavailableReason 标记这条模型级限流来自 model_usage 的显式
