@@ -26,29 +26,6 @@ func TestIsAccountSchedulingThresholdReason(t *testing.T) {
 	require.False(t, IsAccountSchedulingThresholdReason("plain text reason"))
 }
 
-func TestTempUnschedStateFromStoredReason_EmptyReasonUsesFallbackErrorMessage(t *testing.T) {
-	state := tempUnschedStateFromStoredReason(" \n ", 1735689600)
-
-	require.NotNil(t, state)
-	require.Equal(t, int64(1735689600), state.UntilUnix)
-	require.Equal(t, defaultTempUnschedReasonErrorMessage, state.ErrorMessage)
-}
-
-func TestTempUnschedStateFromStoredReason_MissingRuleIndexIsSystemRule(t *testing.T) {
-	state := tempUnschedStateFromStoredReason(`{"error_message":"system cooldown"}`, 123)
-	require.Equal(t, -1, state.RuleIndex)
-}
-
-func TestTempUnschedStateFromStoredReason_SchedulingThresholdJSONWithoutMessageUsesThresholdFallback(t *testing.T) {
-	raw := `{"source":"` + AccountSchedulingThresholdReasonSource + `"}`
-
-	state := tempUnschedStateFromStoredReason(raw, 1735689600)
-
-	require.NotNil(t, state)
-	require.Equal(t, int64(1735689600), state.UntilUnix)
-	require.Equal(t, defaultAccountSchedulingThresholdErrorMessage, state.ErrorMessage)
-}
-
 func TestBuildDetailedAccountSchedulingThresholdReason_IncludesReadableFields(t *testing.T) {
 	now := time.Unix(1735689600, 0).UTC()
 	until := now.Add(5 * time.Hour)

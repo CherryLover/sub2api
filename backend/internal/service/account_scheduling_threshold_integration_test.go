@@ -132,5 +132,5 @@ func TestOpenAIGatewayService_ListSchedulableAccounts_FiltersThresholdBlockedAcc
 	require.NoError(t, err)
 	require.Len(t, accounts, 1)
 	require.Equal(t, int64(4102), accounts[0].ID)
-	require.Equal(t, 1, accountRepo.tempCalls)
+	require.Zero(t, accountRepo.tempCalls, "threshold exclusion is live; it must not persist a pause")
 }

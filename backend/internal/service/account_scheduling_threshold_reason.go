@@ -155,34 +155,3 @@ func buildAccountSchedulingThresholdErrorMessage(input AccountSchedulingThreshol
 		untilText,
 	)
 }
-
-func tempUnschedStateFromStoredReason(rawReason string, fallbackUntilUnix int64) *TempUnschedState {
-	state := &TempUnschedState{
-		UntilUnix: fallbackUntilUnix,
-		RuleIndex: -1,
-	}
-
-	rawReason = strings.TrimSpace(rawReason)
-	if rawReason == "" {
-		state.ErrorMessage = defaultTempUnschedReasonErrorMessage
-		return state
-	}
-
-	parsed := TempUnschedState{RuleIndex: -1}
-	if err := json.Unmarshal([]byte(rawReason), &parsed); err == nil {
-		if fallbackUntilUnix > parsed.UntilUnix {
-			parsed.UntilUnix = fallbackUntilUnix
-		}
-		if strings.TrimSpace(parsed.ErrorMessage) == "" {
-			if IsAccountSchedulingThresholdReason(rawReason) {
-				parsed.ErrorMessage = defaultAccountSchedulingThresholdErrorMessage
-			} else {
-				parsed.ErrorMessage = rawReason
-			}
-		}
-		return &parsed
-	}
-
-	state.ErrorMessage = rawReason
-	return state
-}

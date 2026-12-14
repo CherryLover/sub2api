@@ -452,6 +452,10 @@ gateway:
     failure_threshold: 2
     window_seconds: 60
     ttl_seconds: 600
+  # 调度阈值（account_scheduling_threshold）在选号时按用量快照实时判定。被排除的
+  # OpenAI OAuth 账号拿不到流量、快照不再被响应头刷新，这里按周期复用额度卡探针
+  # 只为这些账号刷新 codex 用量，发现上游提前重置窗口后立即恢复调度。<=0 关闭。
+  openai_threshold_usage_refresh_minutes: 30
   # Grok free-tier local soft gate (scheduler filter only; admin QueryQuota/import probe bypasses it).
   # Enabled by default because free detection requires an explicit subscription_tier/plan_type of "free".
   # Stats/query failures fail open so DB issues do not block all Grok traffic.

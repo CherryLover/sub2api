@@ -701,6 +701,11 @@ type GatewayConfig struct {
 	// CNProviders: 国产 OpenAI 兼容供应商（kimi/zhipu/deepseek）的余额检测配置。
 	// 仅作用于 payg（按量付费）账号：周期探测余额，低于阈值则临时停调。
 	CNProviders GatewayCNProvidersConfig `mapstructure:"cn_providers"`
+
+	// OpenAIThresholdUsageRefreshMinutes: 低频刷新"被调度阈值实时排除"的 OpenAI OAuth 账号
+	// 的 codex 用量快照（复用额度卡探针）。被排除的账号拿不到流量、快照不会被响应头刷新，
+	// 上游提前重置窗口时只能靠它发现。默认 30 分钟，<=0 关闭。
+	OpenAIThresholdUsageRefreshMinutes int `mapstructure:"openai_threshold_usage_refresh_minutes"`
 }
 
 // GatewayGrokConfig holds Grok-specific gateway scheduling knobs.
@@ -1966,6 +1971,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.cn_providers.balance_check_enabled", true)
 	viper.SetDefault("gateway.cn_providers.balance_threshold", 0.5)
 	viper.SetDefault("gateway.cn_providers.balance_check_interval_minutes", 10)
+	viper.SetDefault("gateway.openai_threshold_usage_refresh_minutes", 30)
 	viper.SetDefault("gateway.image_concurrency.enabled", false)
 	viper.SetDefault("gateway.image_concurrency.max_concurrent_requests", 0)
 	viper.SetDefault("gateway.image_concurrency.overflow_mode", ImageConcurrencyOverflowModeReject)
