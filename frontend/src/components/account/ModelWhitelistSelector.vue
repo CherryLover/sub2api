@@ -161,18 +161,23 @@ import { allModels, getModelsByPlatform } from '@/composables/useModelWhitelist'
 
 const { t } = useI18n()
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: string[]
   platform?: string
   platforms?: string[]
   accountId?: number
+  // 后端 supports_upstream_model_sync；未提供时回退到按平台判断
+  supportsUpstreamSync?: boolean
   syncCredentials?: {
     platform: string
     type: string
     base_url?: string
     api_key: string
   }
-}>()
+}>(), {
+  // 显式 undefined 默认值：阻止 Vue 把缺省的 boolean prop 转成 false，保留回退语义
+  supportsUpstreamSync: undefined
+})
 
 const emit = defineEmits<{
   'update:modelValue': [value: string[]]
@@ -217,6 +222,7 @@ const upstreamSyncPlatforms = new Set([
 ])
 const canSyncUpstream = computed(() => {
   if (props.accountId) {
+    if (props.supportsUpstreamSync !== undefined) return props.supportsUpstreamSync
     if (normalizedPlatforms.value.length === 0) return true
     return normalizedPlatforms.value.some(platform => upstreamSyncPlatforms.has(platform.toLowerCase()))
   }

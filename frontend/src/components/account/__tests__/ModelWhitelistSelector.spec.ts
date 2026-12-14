@@ -105,4 +105,26 @@ describe('ModelWhitelistSelector', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     expect(findModelRow(wrapper, 'upstream-special-model').exists()).toBe(true)
   })
+
+  it.each([
+    { name: 'backend says unsupported', supportsUpstreamSync: false, expected: false },
+    { name: 'backend says supported', supportsUpstreamSync: true, expected: true },
+    { name: 'field absent falls back to platform', supportsUpstreamSync: undefined, expected: true }
+  ])('gates the sync button by supports_upstream_model_sync: $name', ({ supportsUpstreamSync, expected }) => {
+    const wrapper = mount(ModelWhitelistSelector, {
+      props: { modelValue: [], platform: 'gemini', accountId: 41, supportsUpstreamSync },
+      global: { stubs: { ModelIcon: true } }
+    })
+    const syncButton = wrapper.findAll('button').find(button => button.text().includes('admin.accounts.syncUpstreamModels'))
+    expect(Boolean(syncButton)).toBe(expected)
+  })
+
+  it('falls back to platform rules when the prop is omitted', () => {
+    const wrapper = mount(ModelWhitelistSelector, {
+      props: { modelValue: [], platform: 'gemini', accountId: 42 },
+      global: { stubs: { ModelIcon: true } }
+    })
+    const syncButton = wrapper.findAll('button').find(button => button.text().includes('admin.accounts.syncUpstreamModels'))
+    expect(syncButton).toBeDefined()
+  })
 })
