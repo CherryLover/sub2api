@@ -81,6 +81,10 @@ func (s *AccountTestService) FetchUpstreamSupportedModels(ctx context.Context, a
 		return nil, newUpstreamModelSyncConfigError("Account is required", nil)
 	}
 
+	if !SupportsUpstreamModelSync(account) {
+		return nil, newUpstreamModelSyncNotSupportedError(account)
+	}
+
 	if account.Platform == PlatformAntigravity && account.Type != AccountTypeAPIKey {
 		return s.fetchAntigravityOAuthUpstreamModels(ctx, account)
 	}
@@ -89,31 +93,17 @@ func (s *AccountTestService) FetchUpstreamSupportedModels(ctx context.Context, a
 		return nil, newUpstreamModelSyncConfigError("Upstream HTTP client is not configured", nil)
 	}
 
+	if account.IsGemini() && account.IsVertexServiceAccount() {
+		return s.fetchGeminiVertexUpstreamModels(ctx, account)
+	}
+
 	req, err := s.buildUpstreamModelsRequest(ctx, account)
 	if err != nil {
 		return nil, err
 	}
-
-	proxyURL := upstreamModelsProxyURL(account)
-	resp, err := s.doUpstreamModelsRequest(req, proxyURL, account)
+	body, err := s.readUpstreamModelsBody(req, account)
 	if err != nil {
-		return nil, newUpstreamModelSyncUpstreamError("Failed to request upstream model list", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, upstreamModelsBodyLimit+1))
-	if err != nil {
-		return nil, newUpstreamModelSyncUpstreamError("Failed to read upstream model list", err)
-	}
-	if int64(len(body)) > upstreamModelsBodyLimit {
-		return nil, newUpstreamModelSyncUpstreamError("Upstream model list response is too large", fmt.Errorf("response exceeds %d bytes", upstreamModelsBodyLimit))
-	}
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, newUpstreamModelSyncUpstreamError(
-			fmt.Sprintf("Upstream model list request failed with HTTP %d", resp.StatusCode),
-			fmt.Errorf("upstream model list returned HTTP %d", resp.StatusCode),
-		)
+		return nil, err
 	}
 
 	extractModels := extractUpstreamModelIDs
@@ -129,6 +119,31 @@ func (s *AccountTestService) FetchUpstreamSupportedModels(ctx context.Context, a
 	}
 
 	return models, nil
+}
+
+// readUpstreamModelsBody 发送模型列表请求并返回 2xx 响应体；
+// 上游错误只以状态码暴露，响应体可能含敏感信息，绝不回传给客户端。
+func (s *AccountTestService) readUpstreamModelsBody(req *http.Request, account *Account) ([]byte, error) {
+	resp, err := s.doUpstreamModelsRequest(req, upstreamModelsProxyURL(account), account)
+	if err != nil {
+		return nil, newUpstreamModelSyncUpstreamError("Failed to request upstream model list", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, upstreamModelsBodyLimit+1))
+	if err != nil {
+		return nil, newUpstreamModelSyncUpstreamError("Failed to read upstream model list", err)
+	}
+	if int64(len(body)) > upstreamModelsBodyLimit {
+		return nil, newUpstreamModelSyncUpstreamError("Upstream model list response is too large", fmt.Errorf("response exceeds %d bytes", upstreamModelsBodyLimit))
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, newUpstreamModelSyncUpstreamError(
+			fmt.Sprintf("Upstream model list request failed with HTTP %d", resp.StatusCode),
+			fmt.Errorf("upstream model list returned HTTP %d", resp.StatusCode),
+		)
+	}
+	return body, nil
 }
 
 func (s *AccountTestService) buildUpstreamModelsRequest(ctx context.Context, account *Account) (*http.Request, error) {
@@ -467,16 +482,9 @@ func (s *AccountTestService) buildGeminiUpstreamModelsRequest(ctx context.Contex
 		if strings.TrimSpace(account.GetCredential("project_id")) != "" {
 			return nil, newUpstreamModelSyncUnsupportedError("Gemini Code Assist model listing is not supported by this sync button", nil)
 		}
-		if s.geminiTokenProvider == nil {
-			return nil, newUpstreamModelSyncConfigError("Gemini token provider is not configured", nil)
-		}
-		accessToken, tokenErr := s.geminiTokenProvider.GetAccessToken(ctx, account)
+		accessToken, tokenErr := s.geminiUpstreamModelsAccessToken(ctx, account)
 		if tokenErr != nil {
-			return nil, newUpstreamModelSyncUpstreamError("Failed to get Gemini access token", tokenErr)
-		}
-		accessToken = strings.TrimSpace(accessToken)
-		if accessToken == "" {
-			return nil, newUpstreamModelSyncConfigError("No Gemini access token is available", nil)
+			return nil, tokenErr
 		}
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	default:

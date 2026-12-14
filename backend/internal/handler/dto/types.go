@@ -205,6 +205,9 @@ type Account struct {
 
 	Schedulable bool `json:"schedulable"`
 
+	// SupportsUpstreamModelSync 由 service.SupportsUpstreamModelSync 计算，前端据此显示"同步上游模型"按钮。
+	SupportsUpstreamModelSync bool `json:"supports_upstream_model_sync"`
+
 	RateLimitedAt    *time.Time `json:"rate_limited_at"`
 	RateLimitResetAt *time.Time `json:"rate_limit_reset_at"`
 	OverloadUntil    *time.Time `json:"overload_until"`
