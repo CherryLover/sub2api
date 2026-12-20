@@ -108,6 +108,12 @@ describe('UserApiKeysModal', () => {
     expect(wrapper.get('[data-test="key-status-11"]').text()).toBe('keys.status.active')
   })
 
+  it('名称前显示密钥数据库 ID，便于对照运维报表', async () => {
+    const wrapper = await mountAndOpen()
+
+    expect(wrapper.get('[data-test="key-id-11"]').text()).toBe('#11')
+  })
+
   it('用户 Key 弹窗只读，不提供分组变更、启停、IP 编辑或删除', async () => {
     const wrapper = await mountAndOpen([
       createApiKey({ ip_whitelist: ['192.168.1.1'], ip_blacklist: ['1.2.3.4'] }),

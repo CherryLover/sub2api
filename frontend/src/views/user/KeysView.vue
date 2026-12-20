@@ -1178,8 +1178,8 @@ watch(
 )
 
 const allColumns = computed<Column[]>(() => [
+  { key: 'id', label: t('keys.id'), sortable: true, class: 'w-16' },
   { key: 'name', label: t('common.name'), sortable: true },
-  { key: 'id', label: t('keys.id'), sortable: true },
   { key: 'key', label: t('keys.apiKey'), sortable: false },
   { key: 'group', label: t('keys.group'), sortable: true },
   { key: 'current_concurrency', label: t('keys.currentConcurrency'), sortable: true },
@@ -1194,17 +1194,19 @@ const allColumns = computed<Column[]>(() => [
 ])
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(['name', 'actions'])
-const DEFAULT_HIDDEN_COLUMNS = ['id', 'rate_limit', 'last_used_ip']
+const DEFAULT_HIDDEN_COLUMNS = ['rate_limit', 'last_used_ip']
 const HIDDEN_COLUMNS_KEY = 'api-key-hidden-columns'
 const COLUMN_SETTINGS_VERSION_KEY = 'api-key-column-settings-version'
-const COLUMN_SETTINGS_VERSION = 4
+const COLUMN_SETTINGS_VERSION = 5
 const VERSION_NEW_HIDDEN_COLUMNS: Record<number, string[]> = {
   2: ['last_used_ip'],
   3: ['id']
 }
-// v4：「最后使用时间」改为默认显示，老用户保存过的隐藏列里把它放出来一次（之后仍可在列设置里再隐藏）
+// v4：「最后使用时间」改为默认显示；v5：「ID」列移到名称前并默认显示（运维按 ID 指代密钥）。
+// 老用户保存过的隐藏列里把它们放出来一次，之后仍可在列设置里再隐藏。
 const VERSION_REVEALED_COLUMNS: Record<number, string[]> = {
-  4: ['last_used_at']
+  4: ['last_used_at'],
+  5: ['id']
 }
 
 const toggleableColumns = computed(() =>
@@ -1564,6 +1566,8 @@ const mobileSortValue = computed(() => `${tableSortKey.value}:${sortState.value.
 const mobileSortOptions = computed(() => {
   const options = [
     { value: 'created_at:desc', label: `${t('keys.created')} · ${t('common.descending')}` },
+    { value: 'id:asc', label: `${t('keys.id')} · ${t('common.ascending')}` },
+    { value: 'id:desc', label: `${t('keys.id')} · ${t('common.descending')}` },
     { value: 'group:asc', label: `${t('keys.group')} · ${t('common.ascending')}` },
     { value: 'group:desc', label: `${t('keys.group')} · ${t('common.descending')}` }
   ]

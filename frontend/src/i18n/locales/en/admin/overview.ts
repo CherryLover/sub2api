@@ -715,6 +715,7 @@ export default {
       noGroup: 'No Group',
       allStatus: 'All Status',
       columns: {
+        id: 'ID',
         name: 'Name',
         user: 'Owner',
         key: 'Key',
