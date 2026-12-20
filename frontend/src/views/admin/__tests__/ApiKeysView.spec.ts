@@ -140,7 +140,10 @@ const DataTableStub = {
       <button data-test="sort-usage" @click="$emit('sort', 'usage', 'desc')">Sort Usage</button>
       <button data-test="sort-last-used-at" @click="$emit('sort', 'last_used_at', 'asc')">Sort Last Used</button>
       <button data-test="sort-name" @click="$emit('sort', 'name', 'asc')">Sort Name</button>
+      <button data-test="sort-id-asc" @click="$emit('sort', 'id', 'asc')">Sort ID Asc</button>
+      <button data-test="sort-id-desc" @click="$emit('sort', 'id', 'desc')">Sort ID Desc</button>
       <div v-for="row in data" :key="row.id" data-test="row" @click="clickableRows && $emit('rowClick', row)">
+        <div data-test="cell-id"><slot name="cell-id" :value="row.id" :row="row" /></div>
         <div data-test="cell-name"><slot name="cell-name" :value="row.name" :row="row" /></div>
         <div data-test="cell-user"><slot name="cell-user" :value="row.user" :row="row" /></div>
         <div data-test="cell-key"><slot name="cell-key" :value="row.key" :row="row" /></div>
@@ -281,10 +284,11 @@ beforeEach(() => {
 })
 
 describe('admin ApiKeysView 列渲染', () => {
-  it('按方案顺序渲染 9 列，用户 / 密钥 / 分组列不可排序', async () => {
+  it('按方案顺序渲染 10 列，ID 在名称前且可排序，用户 / 密钥 / 分组列不可排序', async () => {
     const wrapper = await mountView()
 
     expect(visibleColumnKeys(wrapper)).toEqual([
+      'id',
       'name',
       'user',
       'key',
@@ -297,6 +301,9 @@ describe('admin ApiKeysView 列渲染', () => {
     ])
 
     const meta = Object.fromEntries(visibleColumnMeta(wrapper).map((col) => [col.key, col.sortable]))
+    expect(meta.id).toBe(true)
+    expect(meta.name).toBe(true)
+    expect(wrapper.get('[data-test="cell-id"]').text()).toBe('#1')
     expect(meta.user).toBe(false)
     expect(meta.key).toBe(false)
     expect(meta.group).toBe(false)
@@ -346,6 +353,18 @@ describe('admin ApiKeysView 排序参数透传', () => {
     await flushPromises()
 
     expect(lastListFilters()).toMatchObject({ sort_by: 'today_cost', sort_order: 'desc' })
+  })
+
+  it('点击「ID」列排序时透传 sort_by=id，升降序都走服务端', async () => {
+    const wrapper = await mountView()
+
+    await wrapper.get('[data-test="sort-id-asc"]').trigger('click')
+    await flushPromises()
+    expect(lastListFilters()).toMatchObject({ sort_by: 'id', sort_order: 'asc' })
+
+    await wrapper.get('[data-test="sort-id-desc"]').trigger('click')
+    await flushPromises()
+    expect(lastListFilters()).toMatchObject({ sort_by: 'id', sort_order: 'desc' })
   })
 
   it('点击「最后使用时间」列排序时透传 sort_by=last_used_at', async () => {

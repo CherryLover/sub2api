@@ -713,6 +713,7 @@ export default {
       noGroup: '无分组',
       allStatus: '全部状态',
       columns: {
+        id: 'ID',
         name: '名称',
         user: '所属用户',
         key: '密钥',

@@ -92,6 +92,10 @@
           @sort="handleSort"
           @row-click="toggleRowExpand"
         >
+          <template #cell-id="{ value }">
+            <span class="font-mono text-xs text-gray-500 dark:text-gray-400">#{{ value }}</span>
+          </template>
+
           <template #cell-name="{ value, row }">
             <div class="flex items-center gap-2">
               <button
@@ -264,6 +268,7 @@ const appStore = useAppStore()
 
 // ---------- 列定义 ----------
 const columns = computed<Column[]>(() => [
+  { key: 'id', label: t('admin.apiKeys.columns.id'), sortable: true, class: 'w-16' },
   { key: 'name', label: t('admin.apiKeys.columns.name'), sortable: true },
   { key: 'user', label: t('admin.apiKeys.columns.user'), sortable: false },
   { key: 'key', label: t('admin.apiKeys.columns.key'), sortable: false },

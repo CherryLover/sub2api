@@ -186,6 +186,7 @@ const DataTableStub = {
       </button>
       <button data-test="sort-group" @click="$emit('sort', 'group', sortKey === 'group' && sortOrder === 'asc' ? 'desc' : 'asc')">Sort Group</button>
       <button data-test="sort-usage" @click="$emit('sort', 'usage', 'desc')">Sort Usage</button>
+      <button data-test="sort-id" @click="$emit('sort', 'id', sortKey === 'id' && sortOrder === 'asc' ? 'desc' : 'asc')">Sort ID</button>
       <button data-test="sort-last-used-at" @click="$emit('sort', 'last_used_at', 'asc')">
         Sort Last Used
       </button>
@@ -377,6 +378,7 @@ describe('user KeysView column settings', () => {
     const wrapper = await mountView()
 
     expect(visibleColumnKeys(wrapper)).toEqual([
+      'id',
       'name',
       'key',
       'group',
@@ -390,7 +392,7 @@ describe('user KeysView column settings', () => {
     ])
     expect(visibleColumnKeys(wrapper)).not.toContain('rate_limit')
     expect(visibleColumnKeys(wrapper)).not.toContain('last_used_ip')
-    expect(visibleColumnKeys(wrapper)).not.toContain('id')
+    expect(wrapper.get('[data-test="key-id"]').text()).toBe('#1')
     expect(wrapper.get('[data-test="last-used-at"]').text()).toBe('-')
   })
 
@@ -403,21 +405,33 @@ describe('user KeysView column settings', () => {
 
     expect(visibleColumnKeys(wrapper)).toContain('rate_limit')
     expect(localStorage.getItem('api-key-hidden-columns')).toBe(
-      JSON.stringify(['id', 'last_used_ip'])
+      JSON.stringify(['last_used_ip'])
     )
-    expect(localStorage.getItem('api-key-column-settings-version')).toBe('4')
+    expect(localStorage.getItem('api-key-column-settings-version')).toBe('5')
   })
 
-  it('shows the API key ID column when toggled', async () => {
+  it('can hide the API key ID column and keeps it sortable', async () => {
     const wrapper = await mountView()
 
+    expect(visibleColumnMeta(wrapper).find((column) => column.key === 'id')?.sortable).toBe(true)
     await wrapper.get('button[title="Column Settings"]').trigger('click')
     await getButtonByText(wrapper, 'ID').trigger('click')
     await nextTick()
 
-    expect(visibleColumnKeys(wrapper)).toContain('id')
-    expect(wrapper.get('[data-test="key-id"]').text()).toBe('#1')
-    expect(visibleColumnMeta(wrapper).find((column) => column.key === 'id')?.sortable).toBe(true)
+    expect(visibleColumnKeys(wrapper)).not.toContain('id')
+  })
+
+  it('sorts by key ID on the server, toggling asc and desc', async () => {
+    const wrapper = await mountView()
+    const expectLastSort = (sort_order: 'asc' | 'desc') =>
+      expect(listKeys).toHaveBeenLastCalledWith(1, expect.any(Number), expect.objectContaining({ sort_by: 'id', sort_order }), expect.anything())
+
+    await wrapper.get('[data-test="sort-id"]').trigger('click')
+    await flushPromises()
+    expectLastSort('asc')
+    await wrapper.get('[data-test="sort-id"]').trigger('click')
+    await flushPromises()
+    expectLastSort('desc')
   })
 
   it('shows the last used IP column when toggled', async () => {
@@ -445,6 +459,7 @@ describe('user KeysView column settings', () => {
     const wrapper = await mountView()
 
     expect(visibleColumnKeys(wrapper)).toEqual([
+      'id',
       'name',
       'key',
       'current_concurrency',
@@ -456,9 +471,9 @@ describe('user KeysView column settings', () => {
       'actions',
     ])
     expect(localStorage.getItem('api-key-hidden-columns')).toBe(
-      JSON.stringify(['group', 'created_at', 'last_used_ip', 'id'])
+      JSON.stringify(['group', 'created_at', 'last_used_ip'])
     )
-    expect(localStorage.getItem('api-key-column-settings-version')).toBe('4')
+    expect(localStorage.getItem('api-key-column-settings-version')).toBe('5')
   })
 
   it('reveals the last used time column once for users who saved column settings before v4', async () => {
@@ -472,9 +487,18 @@ describe('user KeysView column settings', () => {
 
     expect(visibleColumnKeys(wrapper)).toContain('last_used_at')
     expect(localStorage.getItem('api-key-hidden-columns')).toBe(
-      JSON.stringify(['id', 'rate_limit', 'last_used_ip'])
+      JSON.stringify(['rate_limit', 'last_used_ip'])
     )
-    expect(localStorage.getItem('api-key-column-settings-version')).toBe('4')
+    expect(localStorage.getItem('api-key-column-settings-version')).toBe('5')
+  })
+
+  it('keeps the ID column hidden when the user hid it after v5', async () => {
+    localStorage.setItem('api-key-hidden-columns', JSON.stringify(['id']))
+    localStorage.setItem('api-key-column-settings-version', '5')
+
+    const wrapper = await mountView()
+
+    expect(visibleColumnKeys(wrapper)).not.toContain('id')
   })
 
   it('keeps the last used time column hidden when the user hid it after v4', async () => {
