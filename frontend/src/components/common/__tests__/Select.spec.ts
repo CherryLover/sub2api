@@ -217,3 +217,33 @@ describe('Select remote search', () => {
     expect(labels).toEqual(['Alpha account'])
   })
 })
+
+describe('Select creatable keyboard focus', () => {
+  it('moves focus to the first option after typing so Enter picks the typed value', async () => {
+    const wrapper = mount(Select, {
+      props: {
+        modelValue: 'gamma',
+        searchable: true,
+        creatable: true,
+        options: [
+          { value: 'alpha', label: 'alpha' },
+          { value: 'beta', label: 'beta' },
+          { value: 'gamma', label: 'gamma' },
+        ],
+      },
+    })
+    unmountWrapper = () => wrapper.unmount()
+    await wrapper.get('button').trigger('click')
+    await nextTick()
+
+    const dropdown = document.body.querySelector<HTMLElement>('.select-dropdown-portal')!
+    const input = dropdown.querySelector<HTMLInputElement>('.select-search-input')!
+    input.value = 'custom-model'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    dropdown.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+
+    expect(wrapper.emitted('update:modelValue')).toEqual([['custom-model']])
+  })
+})
