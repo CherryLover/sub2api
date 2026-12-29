@@ -411,6 +411,13 @@ watch(searchQuery, (query) => {
   }, REMOTE_SEARCH_DEBOUNCE_MS)
 })
 
+// 本地过滤：输入变化后焦点回到首个可选项，避免 Enter 命中过滤前的旧下标
+// （creatable 模式下首项即“使用输入值”）。
+watch(searchQuery, () => {
+  if (props.remote || !isOpen.value) return
+  focusedIndex.value = findNextEnabledIndex(0)
+})
+
 const selectOption = (option: any) => {
   const value = getOptionValue(option) ?? null
   emit('update:modelValue', value)

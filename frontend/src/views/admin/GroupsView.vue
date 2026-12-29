@@ -3855,12 +3855,11 @@
               <label class="input-label">{{
                 t("admin.groups.compositeRoutes.publicModel")
               }}</label>
-              <input
-                v-model.trim="compositeRouteForm.public_model"
-                type="text"
-                class="input"
-                required
-                placeholder="openrouter/gpt-5"
+              <ModelCombobox
+                v-model="compositeRouteForm.public_model"
+                :options="compositePublicModelOptions"
+                :aria-label="t('admin.groups.compositeRoutes.publicModel')"
+                :placeholder="t('admin.groups.compositeRoutes.publicModelPlaceholder')"
               />
             </div>
 
@@ -3913,11 +3912,11 @@
               <label class="input-label">{{
                 t("admin.groups.compositeRoutes.upstreamModel")
               }}</label>
-              <input
-                v-model.trim="compositeRouteForm.upstream_model"
-                type="text"
-                class="input"
-                placeholder="gpt-5"
+              <ModelCombobox
+                v-model="compositeRouteForm.upstream_model"
+                :options="compositeUpstreamModelOptions"
+                :aria-label="t('admin.groups.compositeRoutes.upstreamModel')"
+                :placeholder="t('admin.groups.compositeRoutes.upstreamModelPlaceholder')"
               />
               <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 {{ t("admin.groups.compositeRoutes.upstreamModelHint") }}
@@ -4076,7 +4075,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, reactive, computed, onMounted, onUnmounted, watch, toRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useAppStore } from "@/stores/app";
 import { adminAPI } from "@/api/admin";
@@ -4108,6 +4107,8 @@ import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipl
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
+import ModelCombobox from "@/components/admin/group/ModelCombobox.vue";
+import { useCompositeRouteModelOptions } from "@/components/admin/group/useCompositeRouteModelOptions";
 import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
 import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
@@ -4662,6 +4663,14 @@ const compositeRouteForm = reactive<CompositeRouteFormState>({
   enabled: true,
   notes: "",
 });
+const {
+  publicModelOptions: compositePublicModelOptions,
+  upstreamModelOptions: compositeUpstreamModelOptions,
+} = useCompositeRouteModelOptions(
+  compositeRoutesGroup,
+  compositeRoutes,
+  toRef(compositeRouteForm, "target_platform"),
+);
 const createMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const editMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const createModelsListState = reactive(createInitialModelsListState());
