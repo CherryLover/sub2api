@@ -14,3 +14,10 @@ exceptions:
     mitigation: "Never parse untrusted spreadsheets with xlsx; no patched version on npm, migrate to SheetJS CDN build or another writer before expiry"
     expires_on: "2027-01-06"
     owner: "security@your-domain"
+  - package: parse5
+    advisory: "GHSA-wp8c-jm64-5g84"
+    severity: high
+    reason: "Not bundled: parse5 7.x is only reachable via @lobehub/icons > @lobehub/ui (React markdown renderers); the Vue app imports nothing from @lobehub (ModelIcon.vue inlines copied SVG paths), so no parse5 code ships or runs"
+    mitigation: "Patched parse5 8.x is a major bump under hast-util-*; drop the @lobehub/icons dependency or wait for upstream to move to parse5 >=8.1.1 before expiry"
+    expires_on: "2027-02-28"
+    owner: "security@your-domain"
