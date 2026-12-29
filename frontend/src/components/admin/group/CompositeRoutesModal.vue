@@ -11,9 +11,9 @@
   <BaseDialog
     :show="show"
     :title="
-      group
+      activeGroup
         ? t('admin.groups.compositeRoutes.titleWithGroup', {
-            name: group.name,
+            name: activeGroup.name,
           })
         : t('admin.groups.compositeRoutes.title')
     "
@@ -395,7 +395,7 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const {
-  group,
+  group: activeGroup,
   routes,
   loading,
   saving,
@@ -416,7 +416,7 @@ const {
 } = useCompositeRoutes();
 
 const { publicModelOptions, upstreamModelOptions } =
-  useCompositeRouteModelOptions(group, routes, toRef(form, "target_platform"));
+  useCompositeRouteModelOptions(activeGroup, routes, toRef(form, "target_platform"));
 
 const platformOptions = computed(() => [...CONCRETE_PLATFORM_OPTIONS]);
 
